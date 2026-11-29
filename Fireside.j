@@ -1,19 +1,45 @@
 /*
+ * Fireside.j
+ *
  * Fireside: yet another restful ORM mapper for cappuccino
  * (C) 2017-2025 by Daniel Böhringer
  * Live-Sync Edition
+ *
+ * REST conventions (relative to the store's base URL):
+ *
+ *   GET    /<table>                       all rows
+ *   GET    /<table>/<column>/<value>      rows where column = value
+ *   GET    /<table>/<column>/like/<value> fuzzy match
+ *   POST   /<table>/<pk>                  insert, answers {"pk": <new id>}
+ *   PATCH  /<table>/<pk>/<id>             update
+ *   DELETE /<table>/<pk>/<id>             delete
+ *   WS     /socket                        push notifications
+ *                                         {table, pk, type, data, truncated}
  */
 
-@import <Foundation/CPObject.j>
-@import <Foundation/CPDictionary.j>
-@import <Foundation/CPString.j>
-@import <Foundation/CPURLRequest.j>
-@import <Foundation/CPURLConnection.j>
-@import <Foundation/CPOperationQueue.j>
-@import <Foundation/CPNotificationCenter.j>
+@import <Foundation/Foundation.j>
 @import "FSMutableArray.j"
 
-// MARK: - Utilities
+@class FSStore
+@class FSObject
+@class FSRelationship
+
+#pragma mark - Constants
+
+@typedef FSRelationshipType
+FSRelationshipTypeToOne  = 0;
+FSRelationshipTypeToMany = 1;
+FSRelationshipTypeFuzzy  = 2;
+
+/* userInfo: type, table, pk, object  */
+FSStoreDidApplyRemoteChangeNotification = @"FSStoreDidApplyRemoteChangeNotification";
+/* userInfo: payload (the raw JSON object, e.g. for TASK_PROGRESS messages)  */
+FSStoreDidReceivePushNotification       = @"FSStoreDidReceivePushNotification";
+/* userInfo: type, object, error, statusCode  */
+FSStoreRequestDidFailNotification       = @"FSStoreRequestDidFailNotification";
+
+
+#pragma mark - Utilities
 
 @implementation CPNull (FSFix)
 - (CPString)stringValue { return "NULL"; }
@@ -28,71 +54,96 @@
 @end
 
 @implementation CPDictionary (JSONExport)
+
 - (CPString)toJSON
 {
     var keys = [self allKeys],
-    l = keys.length,
-    o = {},
-    nullObj = [CPNull null];
+        o = {},
+        nullObject = [CPNull null];
 
-    for (var i = 0; i < l; i++)
+    for (var i = 0; i < keys.length; i++)
     {
-        var key = keys[i],
-        val = [self objectForKey:key];
-        o[key] = (val === nullObj) ? null : val;
+        var value = [self objectForKey:keys[i]];
+        o[keys[i]] = (value === nullObject) ? null : value;
     }
 
     return JSON.stringify(o);
 }
+
 @end
 
-// MARK: - Forward Declarations & Constants
+/* Loose equality for values coming from JSON or from the UI.  */
+function FSValuesEqual(a, b)
+{
+    if (a === b)
+        return YES;
 
-FSRelationshipTypeToOne = 0;
-FSRelationshipTypeToMany = 1;
-FSRelationshipTypeFuzzy = 2;
+    if (a === nil || a === undefined || b === nil || b === undefined)
+        return NO;
 
-// Live-Sync Notifications (userInfo: type, table, pk, object bzw. payload)
-FSStoreDidApplyRemoteChangeNotification = @"FSStoreDidApplyRemoteChangeNotification";
-FSStoreDidReceivePushNotification       = @"FSStoreDidReceivePushNotification";
+    if (typeof a === "object" || typeof b === "object")
+    {
+        if (a.isa && b.isa)
+            return [a isEqual:b];
 
-@class FSStore
-@class FSObject
+        try { return JSON.stringify(a) === JSON.stringify(b); }
+        catch (e) { return NO; }
+    }
 
-// MARK: - FSEntity
+    return String(a) === String(b);
+}
+
+function FSIsEmptyKey(aKey)
+{
+    return aKey === nil || aKey === undefined || aKey === "" || aKey === [CPNull null];
+}
+
+
+#pragma mark - FSEntity
 
 @implementation FSEntity : CPObject
 {
-    CPString            _name @accessors(property=name);
-    CPString            _pk @accessors(property=pk);
-    CPSet               _columns @accessors(property=columns);
-    CPSet               _relations;
-    CPSet               _numerics;
-    CPSet               _optimistics;
-    FSStore             _store @accessors(property=store);
-    CPMutableArray      _pkcache;
-    CPMutableDictionary _formatters;
-    id                  _delegate @accessors(property=delegate);
+    CPString            _name       @accessors(property=name);
+    CPString            _pk         @accessors(property=pk);
+    CPSet               _columns    @accessors(property=columns);
+    FSStore             _store      @accessors(property=store);
+    id                  _delegate   @accessors(property=delegate);
 
-    // Live Sync Tracking
+    CPMutableSet        _relations;
+    CPMutableSet        _numerics;
+    CPMutableSet        _optimistics;
+    CPMutableDictionary _formatters;
+
+    /* pk -> FSObject.  Keeps exactly one object per row ("singletons"), which
+     * array controllers rely on to preserve their selection.  */
+    Object              _pkcache;
+
+    /* Live sync bookkeeping.  */
     Array               _liveArrays;
     Array               _controllers;
 }
 
-- (id)initWithName:(CPString)aName andStore:(FSStore)someStore
+- (id)initWithName:(CPString)aName andStore:(FSStore)aStore
 {
     self = [super init];
 
     if (self)
     {
-        _store = someStore;
         _name = aName;
-        _pkcache = [];
-        _relations = [CPSet set];
-        _numerics = [CPSet set];
-        _optimistics = [CPSet set];
+        _store = aStore;
+        _relations = [CPMutableSet set];
+        _numerics = [CPMutableSet set];
+        _optimistics = [CPMutableSet set];
+        _pkcache = {};
         _liveArrays = [];
+        _controllers = [];
+
+        /* Register right away so that push notifications for this table are
+         * applied even before the first fetch.  */
+        if (_store && _name && [_store respondsToSelector:@selector(registerEntity:)])
+            [_store registerEntity:self];
     }
+
     return self;
 }
 
@@ -101,88 +152,98 @@ FSStoreDidReceivePushNotification       = @"FSStoreDidReceivePushNotification";
     return [self initWithName:nil andStore:nil];
 }
 
+- (void)setStore:(FSStore)aStore
+{
+    _store = aStore;
+
+    if (_store && _name && [_store respondsToSelector:@selector(registerEntity:)])
+        [_store registerEntity:self];
+}
+
+/*! A second entity sharing the cache and schema, but with its own live arrays and controllers.  */
 - (FSEntity)copyOfEntity
 {
     var other = [[FSEntity alloc] init];
+
     other._name = _name;
     other._pk = _pk;
     other._columns = _columns;
     other._relations = _relations;
     other._numerics = _numerics;
+    other._optimistics = _optimistics;
     other._store = _store;
+    other._delegate = _delegate;
     other._pkcache = _pkcache;
     other._formatters = _formatters;
-    other._optimistics = _optimistics;
-    other._liveArrays = []; // Do not copy live arrays
 
     return other;
 }
 
-// Relationships
+#pragma mark Relationships
 
 - (FSRelationship)relationshipWithTarget:(CPString)targetEntityName
 {
     var rels = [_relations allObjects];
-    for (var i = 0; i < [rels count]; i++)
+
+    for (var i = 0; i < rels.length; i++)
     {
-        var r = rels[i], target = [r target];
-        if (target && [[target name] isEqualToString:targetEntityName]) return r;
+        var target = [rels[i] target];
+
+        if (target && [target respondsToSelector:@selector(name)] && [[target name] isEqualToString:targetEntityName])
+            return rels[i];
     }
+
     return nil;
 }
 
 - (FSRelationship)relationshipWithName:(CPString)aName
 {
     var rels = [_relations allObjects];
-    for(var i = 0; i < [rels count]; i++)
-    {
-        var r = rels[i];
-        if([r name] == aName) return r;
-    }
+
+    for (var i = 0; i < rels.length; i++)
+        if ([rels[i] name] == aName)
+            return rels[i];
+
     return nil;
 }
 
-- (void)addRelationship:(FSRelationship)someRel
+- (void)addRelationship:(FSRelationship)aRelationship
 {
-    [_relations addObject:someRel];
+    [_relations addObject:aRelationship];
 }
 
-- (void)setRelationship:(FSRelationship)aRel forTarget:(CPString)aTarget
+- (void)setRelationship:(FSRelationship)aRelationship forTarget:(CPString)aTarget
 {
-    var existingRel = [self relationshipWithTarget:aTarget];
-    if (existingRel) [_relations removeObject:existingRel];
-    [_relations addObject:aRel];
+    var existing = [self relationshipWithTarget:aTarget];
+
+    if (existing)
+        [_relations removeObject:existing];
+
+    [_relations addObject:aRelationship];
 }
 
 - (CPArray)relationshipsWithTargetProperty:(CPString)aKey
 {
-    var ret = [CPMutableArray array], rels = [_relations allObjects];
-    if (!rels) return ret;
-    for (var i = 0; i < [rels count]; i++)
-    {
-        var r = rels[i];
-        if ([r targetColumn] === aKey) [ret addObject:r];
-    }
-    return ret;
+    var rels = [_relations allObjects],
+        result = [];
+
+    for (var i = 0; i < rels.length; i++)
+        if ([rels[i] targetColumn] === aKey)
+            result.push(rels[i]);
+
+    return result;
 }
 
 - (CPArray)relationshipsWithSourceProperty:(CPString)aKey
 {
-    var ret = [CPMutableArray array], rels = [_relations allObjects];
-    if (!rels) return ret;
-    for (var i = 0; i < [rels count]; i++)
-    {
-        var r = rels[i];
-        if ([r bindingColumn] === aKey) [ret addObject:r];
-    }
-    return ret;
-}
+    var rels = [_relations allObjects],
+        result = [];
 
-- (FSMutableArray)_arrayForArray:(CPArray)results withDefaults:(CPDictionary)someDefaults
-{
-    var r = [[FSMutableArray alloc] initWithArray:results ofEntity:self];
-    if ([r respondsToSelector:@selector(setDefaults:)]) [r setDefaults:someDefaults];
-    return r;
+    for (var i = 0; i < rels.length; i++)
+        if ([rels[i] bindingColumn] === aKey)
+            result.push(rels[i]);
+
+    return result;
 }
 
 - (CPArray)relationships
@@ -190,16 +251,30 @@ FSStoreDidReceivePushNotification       = @"FSStoreDidReceivePushNotification";
     return [_relations allObjects];
 }
 
-// Columns & Formatting
+- (FSMutableArray)_arrayForArray:(CPArray)someResults withDefaults:(CPDictionary)someDefaults
+{
+    var array = [[FSMutableArray alloc] initWithArray:someResults ofEntity:self];
+    [array setDefaults:someDefaults];
+    return array;
+}
 
-- (void)addNumericColumn:(CPString)aCol { [_numerics addObject:aCol]; }
-- (BOOL)isNumericColumn:(CPString)aCol { return [_numerics containsObject:aCol]; }
-- (void)addOptimisticColumn:(CPString)aCol { [_optimistics addObject:aCol]; }
-- (BOOL)isOptimisticColumn:(CPString)aCol { return [_optimistics containsObject:aCol]; }
+#pragma mark Columns & formatting
+
+- (void)addNumericColumn:(CPString)aColumn      { [_numerics addObject:aColumn]; }
+- (BOOL)isNumericColumn:(CPString)aColumn       { return [_numerics containsObject:aColumn]; }
+- (void)addOptimisticColumn:(CPString)aColumn   { [_optimistics addObject:aColumn]; }
+- (BOOL)isOptimisticColumn:(CPString)aColumn    { return [_optimistics containsObject:aColumn]; }
+
+- (BOOL)isColumn:(CPString)aKey
+{
+    return !!_columns && [_columns containsObject:aKey];
+}
 
 - (void)setFormatter:(CPFormatter)aFormatter forColumnName:(CPString)aName
 {
-    if(!_formatters) _formatters = [CPMutableDictionary dictionary];
+    if (!_formatters)
+        _formatters = [CPMutableDictionary dictionary];
+
     [_formatters setObject:aFormatter forKey:aName];
 }
 
@@ -208,47 +283,57 @@ FSStoreDidReceivePushNotification       = @"FSStoreDidReceivePushNotification";
     return [_formatters objectForKey:aName];
 }
 
-// Object Management
+#pragma mark Objects
 
 - (id)createObject
 {
     return [self createObjectWithDictionary:nil];
 }
 
-- (id)createObjectWithDictionary:(CPDictionary)myDict
+- (id)createObjectWithDictionary:(CPDictionary)aDictionary
 {
-    var r = [[FSObject alloc] initWithEntity:self];
-    if (myDict)
+    var object = [[FSObject alloc] initWithEntity:self];
+
+    if (aDictionary)
     {
-        r._changes = [myDict copy];
-        var allKeys = [myDict allKeys];
-        for (var i = 0; i < [allKeys count]; i++)
+        object._changes = [CPMutableDictionary dictionary];
+
+        var keys = [aDictionary allKeys];
+
+        for (var i = 0; i < keys.length; i++)
         {
-            var aKey = [allKeys objectAtIndex:i], formatter = [self formatterForColumnName:aKey];
-            if (formatter) [r._changes setObject:[formatter stringForObjectValue:[myDict objectForKey:aKey]] forKey:aKey];
+            var key = keys[i],
+                value = [aDictionary objectForKey:key],
+                formatter = [self formatterForColumnName:key];
+
+            [object._changes setObject:(formatter ? [formatter stringForObjectValue:value] : value) forKey:key];
         }
     }
-    return r;
+
+    return object;
 }
 
-- (FSObject)insertObject:(id)someObj
+- (FSObject)insertObject:(id)anObject
 {
-    if([someObj isKindOfClass:[CPDictionary class]]) someObj = [self createObjectWithDictionary:someObj];
-    [_store insertObject:someObj];
-    return someObj;
+    if ([anObject isKindOfClass:[CPDictionary class]])
+        anObject = [self createObjectWithDictionary:anObject];
+
+    [_store insertObject:anObject];
+
+    return anObject;
 }
 
-- (void)deleteObject:(id)someObj
+- (void)deleteObject:(id)anObject
 {
-    [_store deleteObject:someObj];
+    [_store deleteObject:anObject];
 }
 
-- (id)objectWithPK:(id)somePK
+- (id)objectWithPK:(id)aPK
 {
-    var myoptions = [CPDictionary dictionaryWithObject:"1" forKey:"FSSynchronous"];
-    var a = [[self store] fetchObjectsWithKey:[self pk] equallingValue:somePK inEntity:self options:myoptions];
-    if([a count] == 1) return [a objectAtIndex:0];
-    return nil;
+    var options = [CPDictionary dictionaryWithObject:"1" forKey:"FSSynchronous"],
+        result = [_store fetchObjectsWithKey:_pk equallingValue:aPK inEntity:self options:options];
+
+    return [result count] === 1 ? [result objectAtIndex:0] : nil;
 }
 
 - (CPArray)allObjects
@@ -256,139 +341,155 @@ FSStoreDidReceivePushNotification       = @"FSStoreDidReceivePushNotification";
     return [_store fetchAllObjectsInEntity:self];
 }
 
-// Cache Internals
+#pragma mark PK cache
 
-- (void)_registerObjectInPKCache:(id)someObj
-{
-    if (!_pkcache) _pkcache = [];
-    if(_pk) _pkcache[someObj._data.valueForKey(_pk)] = someObj;
-}
-
-- (id)_registeredObjectForPK:(id)somePK
+- (void)_registerObjectInPKCache:(id)anObject
 {
     if (!_pkcache)
+        _pkcache = {};
+
+    if (!_pk)
+        return;
+
+    var key = [anObject._data objectForKey:_pk];
+
+    if (!FSIsEmptyKey(key))
+        _pkcache[key] = anObject;
+}
+
+- (void)_unregisterObjectForPK:(id)aPK
+{
+    if (_pkcache && !FSIsEmptyKey(aPK))
+        delete _pkcache[aPK];
+}
+
+- (id)_registeredObjectForPK:(id)aPK
+{
+    if (!_pkcache || FSIsEmptyKey(aPK))
         return nil;
 
-    return _pkcache[somePK];
+    return _pkcache.hasOwnProperty(aPK) ? _pkcache[aPK] : nil;
 }
 
+/*!
+    Drops all cached objects.  The next fetch creates fresh objects, which
+    means array controllers lose their selection.  Prefer -[FSObject reload].
+*/
 - (void)_invalidatePKCache
 {
-    _pkcache = [];
+    _pkcache = {};
 }
 
-
-// MARK: - Transparent Live Sync
+#pragma mark Live sync
 
 /*
- * Tracks a CPArray so that we can push WebSocket updates to it automatically.
- * Uses WeakRef to avoid memory leaks since FSEntity lives forever.
+ * Tracks an array that should receive pushed INSERTs/DELETEs.  Uses WeakRef
+ * where available so that FSEntity (which lives forever) does not keep
+ * every fetched array alive.
  */
-- (void)_registerLiveArray:(CPArray)anArray withMatcher:(Function)matcher
+- (void)_registerLiveArray:(CPArray)anArray withMatcher:(Function)aMatcher
 {
-    if (!_liveArrays) _liveArrays = [];
+    if (!_liveArrays)
+        _liveArrays = [];
 
-    // Check for WeakRef support (Modern browsers/environments)
-    var ref = (typeof WeakRef !== 'undefined') ? new WeakRef(anArray) : { deref: function(){ return anArray; }, isStrong: true };
+    for (var i = 0; i < _liveArrays.length; i++)
+        if (_liveArrays[i].ref.deref() === anArray)
+            return;
 
-    _liveArrays.push({
-        ref: ref,
-        matcher: matcher
-    });
+    var ref = (typeof WeakRef !== "undefined") ? new WeakRef(anArray) : { deref: function() { return anArray; } };
+
+    _liveArrays.push({ ref: ref, matcher: aMatcher });
 }
 
 /*
- * Called by FSStore when a Push Notification arrives.
- * Updates all tracked arrays WITHOUT touching the database (the server
- * already knows about the change) and returns the arrays that changed.
- *
- * Wichtig: Nicht addObject:/removeObject: auf FSMutableArray verwenden,
- * die lösen INSERT/DELETE am Server aus (bei Arrays mit Defaults, z.B.
- * mandant_id, entstand so eine doppelte Zeile).
+ * Applies a pushed change to all live arrays WITHOUT touching the database
+ * (the server already knows about it) and returns the arrays that changed.
+ * Never use addObject:/removeObject: here: on FSMutableArrays they would
+ * trigger another INSERT/DELETE.
  */
-- (CPArray)_applyRemoteChange:(CPString)type object:(id)object
+- (CPArray)_applyRemoteChange:(CPString)aType object:(id)anObject
 {
     var touched = [];
 
-    if (!_liveArrays || _liveArrays.length === 0) return touched;
+    if (!_liveArrays || _liveArrays.length === 0)
+        return touched;
 
-    var activeArrays = [];
+    var alive = [];
 
     for (var i = 0; i < _liveArrays.length; i++)
     {
-        var entry = _liveArrays[i];
-        var arr = entry.ref.deref();
+        var entry = _liveArrays[i],
+            array = entry.ref.deref();
 
-        // If array was collected, drop it
-        if (!arr)
+        if (!array)
             continue;
 
-        activeArrays.push(entry);
+        alive.push(entry);
 
         try
         {
-            var idx = [arr indexOfObjectIdenticalTo:object];
+            var index = [array indexOfObjectIdenticalTo:anObject];
 
-            if (type === "INSERT")
+            if (aType === "INSERT")
             {
-                if (idx === CPNotFound && entry.matcher && entry.matcher(object))
+                if (index === CPNotFound && entry.matcher && entry.matcher(anObject))
                 {
-                    if ([arr respondsToSelector:@selector(_insertRemoteObject:)])
-                        [arr _insertRemoteObject:object];
+                    if ([array respondsToSelector:@selector(_insertRemoteObject:)])
+                        [array _insertRemoteObject:anObject];
                     else
-                        arr.push(object);
+                        array.push(anObject);
 
-                    touched.push(arr);
+                    touched.push(array);
                 }
             }
-            else if (type === "DELETE")
+            else if (aType === "DELETE" && index !== CPNotFound)
             {
-                if (idx !== CPNotFound)
-                {
-                    if ([arr respondsToSelector:@selector(_removeRemoteObject:)])
-                        [arr _removeRemoteObject:object];
-                    else
-                        arr.splice(idx, 1);
+                if ([array respondsToSelector:@selector(_removeRemoteObject:)])
+                    [array _removeRemoteObject:anObject];
+                else
+                    array.splice(index, 1);
 
-                    touched.push(arr);
-                }
+                touched.push(array);
             }
         }
-        catch (e) { console.error("Error applying remote change to array: " + e); }
+        catch (e)
+        {
+            CPLog.error("FSEntity: error applying remote change: " + e);
+        }
     }
 
-    _liveArrays = activeArrays;
+    _liveArrays = alive;
 
     return touched;
 }
 
-// MARK: - Controller-Registry (Live Sync ohne Neuladen)
-
 - (void)_registerController:(id)aController
 {
-    if (!_controllers) _controllers = [];
-    if (_controllers.indexOf(aController) === -1) _controllers.push(aController);
+    if (!_controllers)
+        _controllers = [];
+
+    if (_controllers.indexOf(aController) === -1)
+        _controllers.push(aController);
 }
 
 /*
- * Ordnet die Array-Controller dieses Entities neu an, deren Inhalt eines der
- * geänderten Arrays ist oder das geänderte Objekt enthält.
- * rearrangeObjects erhält die Selektion über die Objektidentität. Das geht nur,
- * weil die FSObjects Singletons im PK-Cache bleiben. Ein Neuladen mit frischen
- * Objekten (PK-Cache leeren + reload) verliert dagegen die Selektion, und der
- * Controller springt per avoidsEmptySelection in die erste Zeile.
+ * Rearranges the array controllers whose content is one of the changed
+ * arrays or contains the changed object.  -rearrangeObjects keeps the
+ * selection by identity, which works because objects stay singletons.
  */
 - (void)_rearrangeControllersForArrays:(CPArray)someArrays object:(id)anObject
 {
-    if (!_controllers) return;
+    if (!_controllers)
+        return;
 
     for (var i = 0; i < _controllers.length; i++)
     {
-        var ac = _controllers[i];
+        var controller = _controllers[i];
 
         try
         {
-            var content = [ac content];
+            var content = [controller content];
+
             if (!content || !content.isa)
                 continue;
 
@@ -398,132 +499,144 @@ FSStoreDidReceivePushNotification       = @"FSStoreDidReceivePushNotification";
             if (!hit)
                 continue;
 
-            [ac rearrangeObjects];
+            [controller rearrangeObjects];
 
-            // Felder, die an selection.xyz gebunden sind, neu lesen lassen.
-            // Die Selektion selbst bleibt unverändert.
-            if (anObject && [[ac selectedObjects] indexOfObjectIdenticalTo:anObject] !== CPNotFound)
+            /* Make fields bound to selection.xyz re-read their values; the
+             * selection itself is unchanged.  */
+            if (anObject && [[controller selectedObjects] indexOfObjectIdenticalTo:anObject] !== CPNotFound)
             {
-                if ([ac respondsToSelector:@selector(_selectionWillChange)] && [ac respondsToSelector:@selector(_selectionDidChange)])
+                if ([controller respondsToSelector:@selector(_selectionWillChange)] && [controller respondsToSelector:@selector(_selectionDidChange)])
                 {
-                    [ac _selectionWillChange];
-                    [ac _selectionDidChange];
+                    [controller _selectionWillChange];
+                    [controller _selectionDidChange];
                 }
                 else
                 {
-                    [ac willChangeValueForKey:@"selection"];
-                    [ac didChangeValueForKey:@"selection"];
+                    [controller willChangeValueForKey:@"selection"];
+                    [controller didChangeValueForKey:@"selection"];
                 }
             }
         }
-        catch (e) { console.error("Error rearranging controller: " + e); }
+        catch (e)
+        {
+            CPLog.error("FSEntity: error rearranging controller: " + e);
+        }
     }
 }
 
 @end
 
 
-// MARK: - FSRelationship
+#pragma mark - FSRelationship
 
-var _allRelationships;
+var FSAllRelationships = [];
 
 @implementation FSRelationship : CPObject
 {
-    CPString    _name @accessors(property=name);
-    FSEntity    _source @accessors(property=source);
-    FSEntity    _target @accessors(property=target);
-    CPString    _bindingColumn @accessors(property=bindingColumn);
-    CPString    _targetColumn @accessors(setter=setTargetColumn:);
-    int         _type @accessors(property=type);
-    CPMutableArray _target_cache;
-    BOOL        _runSynced @accessors(property=runSynced);
+    CPString            _name           @accessors(property=name);
+    FSEntity            _source         @accessors(property=source);
+    FSEntity            _target         @accessors(property=target);
+    CPString            _bindingColumn  @accessors(property=bindingColumn);
+    CPString            _targetColumn   @accessors(setter=setTargetColumn:);
+    FSRelationshipType  _type           @accessors(property=type);
+    BOOL                _runSynced      @accessors(property=runSynced);
+
+    Object              _targetCache;
 }
 
-- (id)initWithName:(CPString)aName source:someSource andTargetEntity:(FSEntity)anEntity
+- (id)initWithName:(CPString)aName source:(FSEntity)aSource andTargetEntity:(FSEntity)anEntity
 {
     self = [super init];
+
     if (self)
     {
-        _target = anEntity;
         _name = aName;
-        _source = someSource;
+        _source = aSource;
+        _target = anEntity;
         _type = FSRelationshipTypeToOne;
-        _target_cache = [];
-    }
+        _targetCache = {};
 
-    if(!_allRelationships) _allRelationships = [];
-    _allRelationships.push(self);
+        FSAllRelationships.push(self);
+    }
 
     return self;
 }
 
 - (CPString)targetColumn
 {
-    if(_targetColumn && [_targetColumn length]) return _targetColumn;
+    if (_targetColumn && [_targetColumn length])
+        return _targetColumn;
+
     return [_target pk];
 }
 
-- (CPArray)fetchObjectsForKey:(id)targetPK options:(CPDictionary)myOptions
+- (BOOL)isToMany
 {
-    if(!targetPK) return nil;
-    if(!_target_cache) _target_cache = [];
-
-    var cached = _target_cache[targetPK];
-    if(cached) return cached;
-
-    var res = [[_target store] fetchObjectsWithKey:[self targetColumn] equallingValue:targetPK inEntity:_target options:myOptions];
-    _target_cache[targetPK] = res;
-
-    return res;
+    return _type == FSRelationshipTypeToMany || _type == FSRelationshipTypeFuzzy;
 }
 
-- (CPArray)fetchObjectsForKey:(id)targetPK
+- (CPArray)fetchObjectsForKey:(id)aKey options:(CPDictionary)someOptions
 {
-    var myoptions = [CPDictionary dictionaryWithObject:"0" forKey:"FSSynchronous"];
-    return [self fetchObjectsForKey:targetPK options:myoptions];
+    if (FSIsEmptyKey(aKey))
+        return nil;
+
+    if (!_targetCache)
+        _targetCache = {};
+
+    if (_targetCache.hasOwnProperty(aKey))
+        return _targetCache[aKey];
+
+    var result = [[_target store] fetchObjectsWithKey:[self targetColumn] equallingValue:aKey inEntity:_target options:someOptions];
+
+    _targetCache[aKey] = result;
+
+    return result;
 }
 
+- (CPArray)fetchObjectsForKey:(id)aKey
+{
+    return [self fetchObjectsForKey:aKey options:[CPDictionary dictionaryWithObject:"0" forKey:"FSSynchronous"]];
+}
+
+/* Only drops this relationship's cache; target objects stay singletons and
+ * fresh data is merged into them on the next fetch.  */
 - (void)_invalidateCache
 {
-    // Nur den Relationship-Cache verwerfen. Der PK-Cache des Ziels bleibt
-    // bestehen, damit die Objekte Singletons bleiben (Selektion, Live-Sync).
-    // Frische Daten mergt _processJSON beim Nachladen in die bestehenden Objekte.
-    _target_cache = [];
+    _targetCache = {};
 }
 
 - (void)_dropCacheForKey:(id)aKey
 {
-    if (_target_cache)
-        delete _target_cache[aKey];
+    if (_targetCache && !FSIsEmptyKey(aKey))
+        delete _targetCache[aKey];
 }
 
 /*
- * Lädt ein bereits gecachtes To-Many-Array im Hintergrund neu und tauscht den
- * Inhalt erst aus, wenn die Daten da sind: kein leerer Zwischenzustand, kein
- * Flackern, keine neuen Objektinstanzen.
+ * Reloads an already cached to-many array in the background and swaps its
+ * content once the data has arrived: no empty intermediate state, no
+ * flicker, no new object instances.
  */
 - (void)_refetchCachedArrayForKey:(id)aKey
 {
-    var cached = _target_cache ? _target_cache[aKey] : nil;
+    var cached = (_targetCache && !FSIsEmptyKey(aKey)) ? _targetCache[aKey] : nil;
 
     if (!cached || ![cached respondsToSelector:@selector(_setRemoteContent:)])
         return;
 
     var target = _target,
         store = [target store],
-        urlStr = [store baseURL] + "/" + [target name] + "/" + [self targetColumn] +
-                 (_type == FSRelationshipTypeFuzzy ? "/like/" : "/") + encodeURIComponent(aKey);
+        url = [store _URLStringForEntity:target key:[self targetColumn] value:aKey fuzzy:(_type == FSRelationshipTypeFuzzy)];
 
-    [CPURLConnection sendAsynchronousRequest:[CPURLRequest requestWithURL:urlStr]
+    [CPURLConnection sendAsynchronousRequest:[CPURLRequest requestWithURL:url]
                                        queue:[CPOperationQueue mainQueue]
-                           completionHandler:function(resp, data, err)
+                           completionHandler:function(aResponse, aData, anError)
     {
-        if (err || !data)
+        if (anError || !aData)
             return;
 
         try
         {
-            var json = JSON.parse([data rawString]),
+            var json = JSON.parse([aData rawString]),
                 objects = [];
 
             for (var i = 0; i < json.length; i++)
@@ -532,76 +645,222 @@ var _allRelationships;
             [cached _setRemoteContent:objects];
             [target _rearrangeControllersForArrays:[cached] object:nil];
         }
-        catch (e) { console.error("FSRelationship refetch error:", e); }
+        catch (e)
+        {
+            CPLog.error("FSRelationship: refetch error: " + e);
+        }
     }];
 }
 
 + (CPArray)relationshipsWithTargetEntity:(FSEntity)anEntity
 {
-    var ret = [CPMutableArray array];
-    var l = _allRelationships.length;
-    for (var i = 0; i < l; i++)
-    {
-        var r = _allRelationships[i];
-        if ([r target] === anEntity) [ret addObject:r];
-    }
-    return ret;
+    var result = [];
+
+    for (var i = 0; i < FSAllRelationships.length; i++)
+        if ([FSAllRelationships[i] target] === anEntity)
+            result.push(FSAllRelationships[i]);
+
+    return result;
 }
+
 @end
 
 
-// MARK: - FSStore (Modernized + Compatible)
+#pragma mark - FSStore
 
 @implementation FSStore : CPObject
 {
-    CPString            _baseURL @accessors(property=baseURL);
+    CPString            _baseURL            @accessors(property=baseURL);
+    BOOL                _liveSyncEnabled    @accessors(readonly, getter=isLiveSyncEnabled);
+
     CPOperationQueue    _persistenceQueue;
     id                  _webSocket;
+    int                 _reconnectDelay;
     CPMutableDictionary _registeredEntities;
 }
 
-- (id)initWithBaseURL:(CPString)someURL
+- (id)initWithBaseURL:(CPString)aURL
+{
+    return [self initWithBaseURL:aURL liveSync:YES];
+}
+
+- (id)initWithBaseURL:(CPString)aURL liveSync:(BOOL)shouldSync
 {
     self = [super init];
+
     if (self)
     {
-        _baseURL = someURL;
+        _baseURL = aURL;
         _registeredEntities = [CPMutableDictionary dictionary];
         _persistenceQueue = [[CPOperationQueue alloc] init];
-        [self _connectWebSocket];
+
+        /* Writes must reach the server in the order they were made.  */
+        if ([_persistenceQueue respondsToSelector:@selector(setMaxConcurrentOperationCount:)])
+            [_persistenceQueue setMaxConcurrentOperationCount:1];
+
+        _reconnectDelay = 1000;
+        [self setLiveSyncEnabled:shouldSync];
     }
+
     return self;
 }
 
 - (void)registerEntity:(FSEntity)anEntity
 {
-    [_registeredEntities setObject:anEntity forKey:[anEntity name]];
+    var name = [anEntity name];
+
+    /* The first registered entity for a table wins; copies made with
+     * -copyOfEntity share its PK cache anyway.  */
+    if (name && ![_registeredEntities objectForKey:name])
+        [_registeredEntities setObject:anEntity forKey:name];
 }
 
-// WebSocket Live Sync
+- (FSEntity)entityNamed:(CPString)aName
+{
+    return [_registeredEntities objectForKey:aName];
+}
+
+#pragma mark URLs
+
+- (CPString)_URLStringForEntity:(FSEntity)anEntity key:(CPString)aKey value:(id)aValue fuzzy:(BOOL)isFuzzy
+{
+    return _baseURL + "/" + [anEntity name] + "/" + aKey + (isFuzzy ? "/like/" : "/") + encodeURIComponent(aValue);
+}
+
+- (CPURLRequest)requestForAddressingAllObjectsInEntity:(FSEntity)anEntity
+{
+    [self registerEntity:anEntity];
+    return [CPURLRequest requestWithURL:_baseURL + "/" + [anEntity name]];
+}
+
+- (CPURLRequest)requestForInsertingObjectInEntity:(FSEntity)anEntity
+{
+    [self registerEntity:anEntity];
+
+    var request = [CPURLRequest requestWithURL:_baseURL + "/" + [anEntity name] + "/" + [anEntity pk]];
+    [request setHTTPMethod:"POST"];
+    [request setValue:"application/json" forHTTPHeaderField:"Content-Type"];
+
+    return request;
+}
+
+- (CPURLRequest)_requestForObject:(FSObject)anObject method:(CPString)aMethod
+{
+    var entity = [anObject entity];
+
+    [self registerEntity:entity];
+
+    var request = [CPURLRequest requestWithURL:[self _URLStringForEntity:entity key:[entity pk] value:[anObject _primaryKeyValue] fuzzy:NO]];
+    [request setHTTPMethod:aMethod];
+    [request setValue:"application/json" forHTTPHeaderField:"Content-Type"];
+
+    return request;
+}
+
+- (CPURLRequest)requestForUpdatingObject:(FSObject)anObject
+{
+    return [self _requestForObject:anObject method:"PATCH"];
+}
+
+- (CPURLRequest)requestForDeletingObject:(FSObject)anObject
+{
+    return [self _requestForObject:anObject method:"DELETE"];
+}
+
+#pragma mark Live sync
+
+- (void)setLiveSyncEnabled:(BOOL)shouldSync
+{
+    shouldSync = !!shouldSync;
+
+    if (shouldSync === _liveSyncEnabled)
+        return;
+
+    _liveSyncEnabled = shouldSync;
+
+    if (_liveSyncEnabled)
+        [self _connectWebSocket];
+    else if (_webSocket)
+    {
+        _webSocket.onclose = nil;
+        _webSocket.close();
+        _webSocket = nil;
+    }
+}
+
+- (CPString)_webSocketURL
+{
+    var url = _baseURL;
+
+    /* Resolve relative base URLs against the page location.  */
+    if (!/^[a-z]+:\/\//i.test(url) && typeof window !== "undefined" && window.location)
+    {
+        var location = window.location;
+
+        if (url.charAt(0) === "/")
+            url = location.protocol + "//" + location.host + url;
+        else
+            url = location.href.replace(/[^\/]*$/, "") + url;
+    }
+
+    url = url.replace(/^http/i, "ws") + "/socket";
+
+    if (typeof window !== "undefined" && window.G_SESSION)
+        url += "?session=" + encodeURIComponent(window.G_SESSION);
+
+    return url;
+}
 
 - (void)_connectWebSocket
 {
-    var wsURL = _baseURL.replace("http", "ws") + "/socket";
-    if (window.G_SESSION) wsURL += "?session=" + window.G_SESSION;
+    if (!_liveSyncEnabled || typeof WebSocket === "undefined" || !_baseURL)
+        return;
 
-    _webSocket = new WebSocket(wsURL);
-    _webSocket.onmessage = function(evt) { [self _handlePushNotification:evt.data]; };
-    _webSocket.onclose = function() { window.setTimeout(function(){ [self _connectWebSocket]; }, 5000); };
-}
-
-- (void)_handlePushNotification:(CPString)jsonString
-{
-    var payload;
-
-    try { payload = JSON.parse(jsonString); }
+    try
+    {
+        _webSocket = new WebSocket([self _webSocketURL]);
+    }
     catch (e)
     {
-        console.error("FSStore _handlePushNotification Error:", e);
+        CPLog.error("FSStore: cannot open WebSocket: " + e);
         return;
     }
 
-    // Rohdaten (z.B. TASK_PROGRESS) für die App bereitstellen
+    _webSocket.onopen = function()
+    {
+        self._reconnectDelay = 1000;
+    };
+
+    _webSocket.onmessage = function(anEvent)
+    {
+        [self _handlePushNotification:anEvent.data];
+    };
+
+    _webSocket.onclose = function()
+    {
+        if (!self._liveSyncEnabled)
+            return;
+
+        /* Exponential back-off, capped at 30 seconds.  */
+        window.setTimeout(function() { [self _connectWebSocket]; }, self._reconnectDelay);
+        self._reconnectDelay = Math.min(self._reconnectDelay * 2, 30000);
+    };
+}
+
+- (void)_handlePushNotification:(CPString)aJSONString
+{
+    var payload;
+
+    try
+    {
+        payload = JSON.parse(aJSONString);
+    }
+    catch (e)
+    {
+        CPLog.error("FSStore: invalid push notification: " + e);
+        return;
+    }
+
     [[CPNotificationCenter defaultCenter] postNotificationName:FSStoreDidReceivePushNotification
                                                         object:self
                                                       userInfo:[CPDictionary dictionaryWithObject:payload forKey:@"payload"]];
@@ -610,318 +869,322 @@ var _allRelationships;
         [self _applyPushPayload:payload attempt:0];
 }
 
-- (void)_applyPushPayload:(Object)payload attempt:(int)attempt
+- (void)_applyPushPayload:(Object)aPayload attempt:(int)anAttempt
 {
     try
     {
-        var entity = [_registeredEntities objectForKey:payload.table];
+        var entity = [_registeredEntities objectForKey:aPayload.table];
 
         if (!entity)
-           return;
+            return;
 
-        var object = [entity _registeredObjectForPK:payload.pk],
+        var object = [entity _registeredObjectForPK:aPayload.pk],
             touched;
 
-        // 1. DELETE
-        if (payload.type === "DELETE")
+        /* 1. DELETE  */
+        if (aPayload.type === "DELETE")
         {
             if (!object)
                 return;
 
             touched = [entity _applyRemoteChange:"DELETE" object:object];
-            entity._pkcache[payload.pk] = undefined;
+            [entity _unregisterObjectForPK:aPayload.pk];
             [entity _rearrangeControllersForArrays:touched object:nil];
-            [self _postRemoteChange:"DELETE" entity:entity object:object pk:payload.pk];
+            [self _postRemoteChange:"DELETE" entity:entity object:object pk:aPayload.pk];
             return;
         }
 
-        // 2. Eigener INSERT noch unterwegs: Antwort des POST abwarten, sonst
-        //    entsteht ein zweites Objekt für dieselbe Zeile
-        if (payload.type === "INSERT" && !object && [_persistenceQueue operationCount] > 0 && attempt < 20)
+        /* 2. Our own INSERT may still be in flight: wait for its answer,
+         *    otherwise a second object would be created for the same row.  */
+        if (aPayload.type === "INSERT" && !object && [_persistenceQueue operationCount] > 0 && anAttempt < 20)
         {
-            window.setTimeout(function() { [self _applyPushPayload:payload attempt:attempt + 1]; }, 150);
+            window.setTimeout(function() { [self _applyPushPayload:aPayload attempt:anAttempt + 1]; }, 150);
             return;
         }
 
-        // 3. TRUNCATED PAYLOAD (> 7.500 Zeichen wie lange Arztbriefe):
-        //    genau diese eine Zeile nachladen und dann normal weiterverarbeiten.
-        //    UPDATEs nur für lokal geladene Objekte, sonst holt jeder Client
-        //    bei Bulk-Läufen (Minion) jede geänderte Zeile.
-        if (payload.truncated)
+        /* 3. Truncated payload (the NOTIFY limit was hit): fetch exactly this
+         *    row.  UPDATEs only for locally known objects, otherwise every
+         *    client would fetch every row touched by bulk jobs.  */
+        if (aPayload.truncated)
         {
-            if (!object && payload.type !== "INSERT")
+            if (!object && aPayload.type !== "INSERT")
                 return;
 
-            var urlStr = _baseURL + "/" + [entity name] + "/" + [entity pk] + "/" + encodeURIComponent(payload.pk);
+            var url = [self _URLStringForEntity:entity key:[entity pk] value:aPayload.pk fuzzy:NO];
 
-            [CPURLConnection sendAsynchronousRequest:[CPURLRequest requestWithURL:urlStr]
+            [CPURLConnection sendAsynchronousRequest:[CPURLRequest requestWithURL:url]
                                                queue:[CPOperationQueue mainQueue]
-                                   completionHandler:function(resp, data, err)
+                                   completionHandler:function(aResponse, aData, anError)
             {
-                if (err || !data)
+                if (anError || !aData)
                     return;
 
                 try
                 {
-                    var rows = JSON.parse([data rawString]);
+                    var rows = JSON.parse([aData rawString]);
 
                     if (rows && rows.length > 0)
-                        [self _applyPushPayload:{ table: payload.table, pk: payload.pk, type: payload.type, data: rows[0] } attempt:0];
+                        [self _applyPushPayload:{ table: aPayload.table, pk: aPayload.pk, type: aPayload.type, data: rows[0] } attempt:0];
                 }
-                catch (e) { console.error("FSStore Truncation Refresh Error:", e); }
+                catch (e)
+                {
+                    CPLog.error("FSStore: truncation refresh error: " + e);
+                }
             }];
+
             return;
         }
 
-        // 4. INSERT eines noch unbekannten Objekts: in passende Live-Arrays einhängen
+        /* 4. INSERT of an unknown row: hook it into matching live arrays.  */
         if (!object)
         {
-            if (payload.type !== "INSERT")
+            if (aPayload.type !== "INSERT")
                 return;
 
             object = [[FSObject alloc] initWithEntity:entity];
-            [object _setDataFromJSONObject:payload.data];
+            [object _setDataFromJSONObject:aPayload.data];
             [entity _registerObjectInPKCache:object];
 
             touched = [entity _applyRemoteChange:"INSERT" object:object];
             [entity _rearrangeControllersForArrays:touched object:nil];
-            [self _postRemoteChange:"INSERT" entity:entity object:object pk:payload.pk];
+            [self _postRemoteChange:"INSERT" entity:entity object:object pk:aPayload.pk];
             return;
         }
 
-        // 5. UPDATE (oder INSERT eines schon bekannten Objekts): in place mergen,
-        //    betroffene Controller neu anordnen, Selektion bleibt erhalten
-        [object _refreshDataFromJSONObject:payload.data];
+        /* 5. UPDATE (or INSERT of a known row): merge in place.  */
+        [object _refreshDataFromJSONObject:aPayload.data];
 
-        touched = (payload.type === "INSERT") ? [entity _applyRemoteChange:"INSERT" object:object] : [];
+        touched = (aPayload.type === "INSERT") ? [entity _applyRemoteChange:"INSERT" object:object] : [];
         [entity _rearrangeControllersForArrays:touched object:object];
-        [self _postRemoteChange:payload.type entity:entity object:object pk:payload.pk];
+        [self _postRemoteChange:aPayload.type entity:entity object:object pk:aPayload.pk];
     }
-    catch (e) {
-        console.error("FSStore _applyPushPayload Error:", e);
+    catch (e)
+    {
+        CPLog.error("FSStore: error applying push payload: " + e);
     }
 }
 
-- (void)_postRemoteChange:(CPString)type entity:(FSEntity)anEntity object:(id)anObject pk:(id)aPK
+- (void)_postRemoteChange:(CPString)aType entity:(FSEntity)anEntity object:(id)anObject pk:(id)aPK
 {
-    var info = [CPDictionary dictionaryWithObjectsAndKeys:type, @"type",
-                                                          [anEntity name], @"table",
-                                                          anObject, @"object",
-                                                          aPK, @"pk"];
+    var info = @{
+        @"type": aType,
+        @"table": [anEntity name],
+        @"object": anObject,
+        @"pk": aPK
+    };
 
     [[CPNotificationCenter defaultCenter] postNotificationName:FSStoreDidApplyRemoteChangeNotification
                                                         object:self
                                                       userInfo:info];
 }
 
-// Factories
+#pragma mark Writes (serial queue)
 
-- (CPURLRequest)requestForInsertingObjectInEntity:(FSEntity)e
+- (void)insertObject:(id)anObject
 {
-    [self registerEntity:e];
-    var r = [CPURLRequest requestWithURL:_baseURL+"/"+[e name]+"/"+[e pk]];
-    [r setHTTPMethod:"POST"];
-    return r;
+    if (!anObject._changes)
+        anObject._changes = [CPMutableDictionary dictionary];
+
+    anObject._pendingInsert = YES;
+
+    var request = [self requestForInsertingObjectInEntity:[anObject entity]];
+    [request setHTTPBody:[anObject._changes toJSON]];
+
+    [_persistenceQueue addOperation:[[FSRequestOperation alloc] initWithRequest:request object:anObject type:"INSERT"]];
 }
 
-- (CPURLRequest)requestForUpdatingObject:(FSObject)o
+- (void)writeChangesInObject:(id)anObject
 {
-    var e = [o entity];
-    [self registerEntity:e];
-    var r = [CPURLRequest requestWithURL:_baseURL+"/"+[e name]+"/"+[e pk]+"/"+encodeURIComponent([o valueForKey:[e pk]])];
-    [r setHTTPMethod:"PATCH"];
-    return r;
-}
+    if (![anObject._changes count])
+        return;
 
-- (CPURLRequest)requestForDeletingObject:(FSObject)o
-{
-    var e = [o entity];
-    var r = [CPURLRequest requestWithURL:_baseURL+"/"+[e name]+"/"+[e pk]+"/"+encodeURIComponent([o valueForKey:[e pk]])];
-    [r setHTTPMethod:"DELETE"];
-    return r;
-}
-
-// Writes (Serial Queue)
-
-- (void)insertObject:(id)obj
-{
-    if (!obj._changes)
-        obj._changes = [CPMutableDictionary dictionary];
-
-    var req = [self requestForInsertingObjectInEntity:[obj entity]];
-    [req setHTTPBody:[obj._changes toJSON]];
-    [_persistenceQueue addOperation:[[FSRequestOperation alloc] initWithRequest:req object:obj type:"INSERT"]];
-}
-
-- (void)writeChangesInObject:(id)obj
-{
-    if(![obj._changes count]) return;
-    var req = [self requestForUpdatingObject:obj];
-    [req setHTTPBody:[obj._changes toJSON]];
-    [_persistenceQueue addOperation:[[FSRequestOperation alloc] initWithRequest:req object:obj type:"UPDATE"]];
-}
-
-- (void)deleteObject:(id)obj
-{
-    var req = [self requestForDeletingObject:obj];
-    [_persistenceQueue addOperation:[[FSRequestOperation alloc] initWithRequest:req object:obj type:"DELETE"]];
-}
-
-// Reads (Async + Sync Compatibility + Live Tracking)
-
-- (id)fetchObjectsWithKey:(CPString)aKey equallingValue:(id)someVal inEntity:(FSEntity)someEntity options:(CPDictionary)myOptions
-{
-    [self registerEntity:someEntity];
-
-    if (aKey == [someEntity pk])
+    /* Not yet inserted: the changes are sent once the INSERT has answered.  */
+    if (anObject._pendingInsert || FSIsEmptyKey([anObject _primaryKeyValue]))
     {
-        var peek = [someEntity _registeredObjectForPK:someVal];
-        if (peek)
-            return [CPArray arrayWithObject:peek];
+        anObject._needsUpdateAfterInsert = YES;
+        return;
     }
 
-    var isFuzzy = (myOptions && [myOptions objectForKey:"FSFuzzySearch"]);
-    var urlStr = _baseURL + "/" + [someEntity name] + "/" + aKey + (isFuzzy ? "/like/" : "/") + encodeURIComponent(someVal);
-    var request = [CPURLRequest requestWithURL:urlStr];
+    var request = [self requestForUpdatingObject:anObject];
+    [request setHTTPBody:[anObject._changes toJSON]];
 
-    var matcher = function(candidateObj) {
-        if (aKey === "1" && someVal === "1") return true;
-        var val = [candidateObj valueForKey:aKey];
-        return val == someVal;
-    };
+    [_persistenceQueue addOperation:[[FSRequestOperation alloc] initWithRequest:request object:anObject type:"UPDATE"]];
+}
 
-    // Synchroner Pfad
-    if (myOptions && parseInt([myOptions objectForKey:"FSSynchronous"], 10))
+- (void)deleteObject:(id)anObject
+{
+    if (FSIsEmptyKey([anObject _primaryKeyValue]))
+        return;
+
+    [_persistenceQueue addOperation:[[FSRequestOperation alloc] initWithRequest:[self requestForDeletingObject:anObject] object:anObject type:"DELETE"]];
+}
+
+#pragma mark Reads
+
+- (CPArray)_objectsFromJSONString:(CPString)aString forEntity:(FSEntity)anEntity
+{
+    var objects = [];
+
+    try
+    {
+        var json = JSON.parse(aString);
+
+        for (var i = 0; json && i < json.length; i++)
+            objects.push([self _processJSON:json[i] forEntity:anEntity]);
+    }
+    catch (e)
+    {
+        CPLog.error("FSStore: invalid JSON for " + [anEntity name] + ": " + e);
+    }
+
+    return objects;
+}
+
+- (id)fetchObjectsWithKey:(CPString)aKey equallingValue:(id)aValue inEntity:(FSEntity)anEntity options:(CPDictionary)someOptions
+{
+    [self registerEntity:anEntity];
+
+    if (aKey == [anEntity pk])
+    {
+        var cached = [anEntity _registeredObjectForPK:aValue];
+
+        if (cached)
+            return [[FSMutableArray alloc] initWithArray:[cached] ofEntity:anEntity];
+    }
+
+    var isFuzzy = !!(someOptions && [someOptions objectForKey:"FSFuzzySearch"]),
+        isAll = (aKey === "1" && aValue === "1"),
+        request = [CPURLRequest requestWithURL:[self _URLStringForEntity:anEntity key:aKey value:aValue fuzzy:isFuzzy]],
+        matcher = function(aCandidate)
+        {
+            if (isAll)
+                return YES;
+
+            var value = [aCandidate valueForKey:aKey];
+
+            if (isFuzzy)
+                return value !== nil && String(value).toLowerCase().indexOf(String(aValue).toLowerCase()) !== -1;
+
+            return FSValuesEqual(value, aValue);
+        };
+
+    /* Synchronous path.  */
+    if (someOptions && parseInt([someOptions objectForKey:"FSSynchronous"], 10))
     {
         var data = [CPURLConnection sendSynchronousRequest:request returningResponse:nil];
-        if (!data) return nil;
-        var json = JSON.parse([data rawString]);
-        var resArray = [CPMutableArray array];
-        for (var i = 0; i < json.length; i++) {
-            [resArray addObject:[self _processJSON:json[i] forEntity:someEntity]];
-        }
-        var finalArr = [[FSMutableArray alloc] initWithArray:resArray ofEntity:someEntity];
-        [someEntity _registerLiveArray:finalArr withMatcher:matcher];
-        return finalArr;
+
+        if (!data)
+            return nil;
+
+        var result = [[FSMutableArray alloc] initWithArray:[self _objectsFromJSONString:[data rawString] forEntity:anEntity] ofEntity:anEntity];
+
+        [anEntity _registerLiveArray:result withMatcher:matcher];
+
+        return result;
     }
 
-    // Asynchroner Pfad
-    var resultArray = [[FSMutableArray alloc] initWithArray:@[] ofEntity:someEntity];
-    [someEntity _registerLiveArray:resultArray withMatcher:matcher];
+    /* Asynchronous path: return an empty array now and fill it later.  */
+    var resultArray = [[FSMutableArray alloc] initWithArray:[] ofEntity:anEntity];
 
-    [CPURLConnection sendAsynchronousRequest:request queue:[CPOperationQueue mainQueue] completionHandler:function(resp, data, err)
+    [anEntity _registerLiveArray:resultArray withMatcher:matcher];
+
+    [CPURLConnection sendAsynchronousRequest:request
+                                       queue:[CPOperationQueue mainQueue]
+                           completionHandler:function(aResponse, aData, anError)
     {
-        if (err || !data) return;
+        if (anError || !aData)
+            return;
 
-        var json = JSON.parse([data rawString]);
-        var objects = [];
+        /* Set the content WITHOUT an INSERT: addObjectsFromArray: would POST
+         * every loaded row again for arrays with defaults.  */
+        [resultArray _setRemoteContent:[self _objectsFromJSONString:[aData rawString] forEntity:anEntity]];
+        [anEntity _rearrangeControllersForArrays:[resultArray] object:nil];
 
-        for (var i = 0; i < json.length; i++)
-        {
-            [objects addObject:[self _processJSON:json[i] forEntity:someEntity]];
-        }
-
-        // Set content WITHOUT an INSERT on the server: addObjectsFromArray: would go
-        // through _addToDBObject and, for arrays with defaults (to-many relationships),
-        // POST every loaded row again as a new row.
-        [resultArray _setRemoteContent:objects];
-
-        // Let controllers showing this array rearrange (selection is kept)
-        [someEntity _rearrangeControllersForArrays:[resultArray] object:nil];
-
-        // setContent darf NUR ausgeführt werden, wenn die Initialabfrage
-        // wirklich ALLE Objekte abgefragt hat ("1" == "1").
-        // Niemals bei Einzelabfragen nach ID oder Nachlade-Vorgängen!
-        if (someEntity.__ACForSpinner && aKey === "1" && someVal === "1")
-        {
-            [someEntity.__ACForSpinner setContent:resultArray];
-        }
+        /* Only when this really was a fetch of ALL objects.  */
+        if (anEntity.__ACForSpinner && isAll)
+            [anEntity.__ACForSpinner setContent:resultArray];
     }];
 
     return resultArray;
 }
 
-- (id)_processJSON:(Object)row forEntity:(FSEntity)entity
+- (id)_processJSON:(Object)aRow forEntity:(FSEntity)anEntity
 {
-    var pk = row[[entity pk]];
-    var obj = [entity _registeredObjectForPK:pk];
-    if(!obj) {
-        obj = [[FSObject alloc] initWithEntity:entity];
-        [obj _setDataFromJSONObject:row];
-        [entity _registerObjectInPKCache:obj];
-    } else {
-        [obj _refreshDataFromJSONObject:row];
-    }
-    return obj;
-}
+    var pk = aRow[[anEntity pk]],
+        object = [anEntity _registeredObjectForPK:pk];
 
-- (CPArray)fetchAllObjectsInEntity:(FSEntity)e
-{
-    return [self fetchObjectsWithKey:@"1" equallingValue:@"1" inEntity:e options:nil];
-}
-
-
-- (CPArray)fetchObjectsForURLRequest:(CPURLRequest)request inEntity:(FSEntity)someEntity requestDelegate:(id)someDelegate
-{
-    [self registerEntity:someEntity];
-
-    // --- Asynchronous Path (Delegate) ---
-    if (someDelegate)
+    if (!object)
     {
-        // Try to hook into the delegate if it's an array for Live Sync
-        if ([someDelegate isKindOfClass:[CPArray class]])
-        {
-            // Heuristic: If we are fetching all objects via fullyReloadAsync, the URL usually
-            // matches the pattern for "All Objects". If not, we fall back to a "permissive" matcher
-            // or we try to parse the URL. For simplicity in the use case:
-            // Assume if it's a delegate-based fetch on the entity root, it's ALL.
+        object = [[FSObject alloc] initWithEntity:anEntity];
+        [object _setDataFromJSONObject:aRow];
+        [anEntity _registerObjectInPKCache:object];
+    }
+    else
+        [object _refreshDataFromJSONObject:aRow];
 
-            var urlStr = [[request URL] absoluteString];
-            // Basic matcher: accepts everything if we can't parse strictly.
-            // Or assume "1"=="1" if the URL ends with the entity name.
+    return object;
+}
 
-            var matcher = function(candidate) { return true; }; // Default to accepting all insertions for delegate arrays
+- (CPArray)fetchAllObjectsInEntity:(FSEntity)anEntity
+{
+    return [self fetchObjectsWithKey:@"1" equallingValue:@"1" inEntity:anEntity options:nil];
+}
 
-            [someEntity _registerLiveArray:someDelegate withMatcher:matcher];
-        }
+/*!
+    With a delegate (usually an FSMutableArray) the request is asynchronous
+    and the delegate is returned; otherwise the result is fetched
+    synchronously.
+*/
+- (CPArray)fetchObjectsForURLRequest:(CPURLRequest)aRequest inEntity:(FSEntity)anEntity requestDelegate:(id)aDelegate
+{
+    [self registerEntity:anEntity];
 
-        [CPURLConnection connectionWithRequest:request delegate:someDelegate];
-        return someDelegate;
+    var acceptAll = function() { return YES; };
+
+    if (aDelegate)
+    {
+        if ([aDelegate isKindOfClass:[CPArray class]])
+            [anEntity _registerLiveArray:aDelegate withMatcher:acceptAll];
+
+        [CPURLConnection connectionWithRequest:aRequest delegate:aDelegate];
+
+        return aDelegate;
     }
 
-    // --- Synchronous Path ---
-    var data = [CPURLConnection sendSynchronousRequest:request returningResponse:nil];
-    if (!data) return [[FSMutableArray alloc] initWithArray:@[] ofEntity:someEntity];
+    var data = [CPURLConnection sendSynchronousRequest:aRequest returningResponse:nil],
+        objects = data ? [self _objectsFromJSONString:[data rawString] forEntity:anEntity] : [],
+        result = [[FSMutableArray alloc] initWithArray:objects ofEntity:anEntity];
+
+    [anEntity _registerLiveArray:result withMatcher:acceptAll];
+
+    return result;
+}
+
+/* Fetches one row synchronously as a raw JSON object (no FSObject).  */
+- (Object)_fetchRowForEntity:(FSEntity)anEntity primaryKey:(id)aPK
+{
+    var request = [CPURLRequest requestWithURL:[self _URLStringForEntity:anEntity key:[anEntity pk] value:aPK fuzzy:NO]],
+        data = [CPURLConnection sendSynchronousRequest:request returningResponse:nil];
+
+    if (!data)
+        return nil;
 
     try
     {
-        var json = JSON.parse([data rawString]);
-        var results = [CPMutableArray array];
-
-        if (json && json.length)
-        {
-            for (var i = 0; i < json.length; i++)
-                [results addObject:[self _processJSON:json[i] forEntity:someEntity]];
-        }
-
-        var finalArr = [[FSMutableArray alloc] initWithArray:results ofEntity:someEntity];
-        // Track Sync URL requests as "All/Permissive"
-        [someEntity _registerLiveArray:finalArr withMatcher:function(){return true;}];
-
-        return finalArr;
+        var rows = JSON.parse([data rawString]);
+        return (rows && rows.length) ? rows[0] : nil;
     }
     catch (e)
     {
-        console.error("Failed to parse JSON: " + e);
-        return [[FSMutableArray alloc] initWithArray:@[] ofEntity:someEntity];
+        return nil;
     }
 }
 
 @end
 
 
-// MARK: - FSMutableArray Live Sync
-// Inhalt ändern OHNE INSERT/DELETE am Server (die Änderung kommt ja vom Server)
+#pragma mark - FSMutableArray live sync
+/* Changes content WITHOUT INSERT/DELETE on the server (the change came from it).  */
 
 @implementation FSMutableArray (FSLiveSync)
 
@@ -947,88 +1210,201 @@ var _allRelationships;
 @end
 
 
-// MARK: - FSRequestOperation
+#pragma mark - FSRequestOperation
 
 @implementation FSRequestOperation : CPOperation
 {
-    CPURLRequest    _req;
-    id              _obj;
-    CPString        _type;
-    BOOL            _opExecuting;
-    BOOL            _opFinished;
-    CPString        _data;
+    CPURLRequest        _request;
+    id                  _object;
+    CPString            _type;
+    BOOL                _opExecuting;
+    BOOL                _opFinished;
+    CPString            _data;
+    int                 _statusCode;
+
+    /* The changes that were sent with this request.  */
+    CPDictionary        _sentChanges;
 }
 
-- (id)initWithRequest:(CPURLRequest)r object:(id)o type:(CPString)t
+- (id)initWithRequest:(CPURLRequest)aRequest object:(id)anObject type:(CPString)aType
 {
     self = [super init];
-    if(self)
+
+    if (self)
     {
-        _req = r;
-        _obj = o;
-        _type = t;
+        _request = aRequest;
+        _object = anObject;
+        _type = aType;
         _opExecuting = NO;
         _opFinished = NO;
+        _statusCode = 0;
+        _sentChanges = anObject._changes ? [anObject._changes copy] : [CPDictionary dictionary];
     }
+
     return self;
 }
 
 - (void)start
 {
-    if([self isCancelled]) { [self finish]; return; }
+    if ([self isCancelled])
+    {
+        [self finish];
+        return;
+    }
+
     [self willChangeValueForKey:@"isExecuting"];
     _opExecuting = YES;
     [self didChangeValueForKey:@"isExecuting"];
-    [CPURLConnection connectionWithRequest:_req delegate:self];
+
+    /* Requests are prepared when queued; an UPDATE queued while the INSERT
+     * was in flight needs the now known primary key.  */
+    if (_type !== "INSERT" && [_object respondsToSelector:@selector(_primaryKeyValue)])
+    {
+        var store = [[_object entity] store],
+            fresh = (_type === "UPDATE") ? [store requestForUpdatingObject:_object] : [store requestForDeletingObject:_object];
+
+        [fresh setHTTPBody:[_request HTTPBody]];
+        _request = fresh;
+    }
+
+    [CPURLConnection connectionWithRequest:_request delegate:self];
 }
 
 - (BOOL)isConcurrent { return YES; }
 - (BOOL)isExecuting { return _opExecuting; }
 - (BOOL)isFinished { return _opFinished; }
 
-- (void)connection:(CPURLConnection)c didReceiveData:(CPString)d
+- (void)connection:(CPURLConnection)aConnection didReceiveResponse:(CPURLResponse)aResponse
 {
-    if(!_data) _data = "";
-    _data += d;
+    if ([aResponse respondsToSelector:@selector(statusCode)])
+        _statusCode = [aResponse statusCode];
 }
 
-- (void)connectionDidFinishLoading:(CPURLConnection)c
+- (void)connection:(CPURLConnection)aConnection didReceiveData:(CPString)aData
 {
-    try {
-        var json = JSON.parse(_data);
-        if (json.err) {
-            console.error("Error " + _type + ": " + json.err);
-        }
-        else if (_type === "INSERT" && json.pk) {
-            var e = [_obj entity];
-            [_obj willChangeValueForKey:[e pk]];
-            [_obj._data setObject:json.pk forKey:[e pk]];
-            [e _registerObjectInPKCache:_obj];
-            [_obj didChangeValueForKey:[e pk]];
-            _obj._changes = nil;
-        }
-        else if (_type === "UPDATE") {
-            var changedKeys = [_obj._changes allKeys], count = [changedKeys count];
-            for (var i = 0; i < count; i++) {
-                var key = changedKeys[i], val = [_obj._changes objectForKey:key];
-                if (json && json[key] !== undefined) val = json[key];
-                [_obj willChangeValueForKey:key];
-                [_obj._data setObject:val forKey:key];
-                [_obj didChangeValueForKey:key];
-            }
-            _obj._changes = nil;
+    _data = (_data || "") + aData;
+}
 
-            if (json)
-                [_obj _refreshDataFromJSONObject:json];
-        }
-    } catch(e) { console.error("JSON Error: " + e); }
-    [self finish];
-}
-- (void)connection:(CPURLConnection)c didFailWithError:(id)e
+- (void)connectionDidFinishLoading:(CPURLConnection)aConnection
 {
-    console.error("Connection Failed: " + e);
+    var json = nil;
+
+    try
+    {
+        json = _data ? JSON.parse(_data) : nil;
+    }
+    catch (e)
+    {
+        /* Non-JSON answers are fine as long as the status is OK.  */
+    }
+
+    if (_statusCode >= 400 || (json && json.err))
+        [self _failWithError:(json && json.err) ? json.err : ("HTTP " + _statusCode)];
+    else if (_type === "INSERT")
+        [self _didInsertWithResponse:json];
+    else if (_type === "UPDATE")
+        [self _didUpdateWithResponse:json];
+    else if (_type === "DELETE")
+        [[_object entity] _unregisterObjectForPK:[_object _primaryKeyValue]];
+
     [self finish];
 }
+
+- (void)connection:(CPURLConnection)aConnection didFailWithError:(id)anError
+{
+    [self _failWithError:anError];
+    [self finish];
+}
+
+- (void)_failWithError:(id)anError
+{
+    CPLog.error("Fireside " + _type + " failed: " + anError);
+
+    if (_type === "INSERT")
+        _object._pendingInsert = NO;
+
+    var info = @{ @"type": _type, @"object": _object, @"error": String(anError), @"statusCode": _statusCode };
+
+    [[CPNotificationCenter defaultCenter] postNotificationName:FSStoreRequestDidFailNotification
+                                                        object:[[_object entity] store]
+                                                      userInfo:info];
+}
+
+/* Moves the values we sent from _changes to _data, keeping changes that were
+ * made while the request was in flight.  */
+- (void)_commitSentChangesWithServerValues:(Object)someServerValues
+{
+    var keys = [_sentChanges allKeys];
+
+    for (var i = 0; i < keys.length; i++)
+    {
+        var key = keys[i],
+            sent = [_sentChanges objectForKey:key],
+            value = (someServerValues && someServerValues[key] !== undefined) ? someServerValues[key] : sent;
+
+        [_object willChangeValueForKey:key];
+
+        if (value === nil || value === [CPNull null])
+            [_object._data removeObjectForKey:key];
+        else
+            [_object._data setObject:value forKey:key];
+
+        if (_object._changes && [_object._changes objectForKey:key] === sent)
+            [_object._changes removeObjectForKey:key];
+
+        [_object didChangeValueForKey:key];
+    }
+
+    if (_object._changes && [_object._changes count] === 0)
+        _object._changes = nil;
+}
+
+- (void)_didInsertWithResponse:(Object)json
+{
+    var entity = [_object entity],
+        pkName = [entity pk];
+
+    [self _commitSentChangesWithServerValues:nil];
+
+    if (json && json.pk !== undefined && pkName)
+    {
+        [_object willChangeValueForKey:pkName];
+        [_object._data setObject:json.pk forKey:pkName];
+        [_object didChangeValueForKey:pkName];
+    }
+
+    [entity _registerObjectInPKCache:_object];
+    _object._pendingInsert = NO;
+
+    if (_object._needsUpdateAfterInsert)
+    {
+        _object._needsUpdateAfterInsert = NO;
+        [[entity store] writeChangesInObject:_object];
+    }
+}
+
+- (void)_didUpdateWithResponse:(Object)json
+{
+    /* Only merge real column values: answers like {"status": "ok"} must not
+     * end up in the object.  */
+    var entity = [_object entity],
+        row = nil;
+
+    if (json && typeof json === "object" && !json.length)
+    {
+        row = {};
+
+        for (var key in json)
+            if (json.hasOwnProperty(key) && [entity isColumn:key])
+                row[key] = json[key];
+    }
+
+    [self _commitSentChangesWithServerValues:row];
+
+    if (row)
+        [_object _refreshDataFromJSONObject:row];
+}
+
 - (void)finish
 {
     [self willChangeValueForKey:@"isExecuting"];
@@ -1038,207 +1414,320 @@ var _allRelationships;
     [self didChangeValueForKey:@"isExecuting"];
     [self didChangeValueForKey:@"isFinished"];
 }
+
 @end
 
-// MARK: - FSObject
+
+#pragma mark - FSObject
 
 @implementation FSObject : CPObject
 {
     CPMutableDictionary _data;
-    CPMutableDictionary _changes @accessors(property=changes);
+    CPMutableDictionary _changes        @accessors(property=changes);
     CPMutableDictionary _formatters;
-    FSEntity            _entity @accessors(property=entity);
+    FSEntity            _entity         @accessors(property=entity);
+
+    BOOL                _pendingInsert;
+    BOOL                _needsUpdateAfterInsert;
 }
 
-- (id)initWithEntity:(id)anEntity
+- (id)initWithEntity:(FSEntity)anEntity
 {
     self = [super init];
+
     if (self)
     {
         _entity = anEntity;
         _data = [CPMutableDictionary dictionary];
     }
+
     return self;
 }
 
-// Live Sync: bereits geladene To-Many-Beziehungen im Hintergrund neu holen
-// (z.B. Prozeduren nach neu erzeugter Rechnung). Der Inhalt wird erst
-// ausgetauscht, wenn die Daten da sind.
+- (id)_primaryKeyValue
+{
+    var pk = [_entity pk];
+    return pk ? [_data objectForKey:pk] : nil;
+}
+
+- (BOOL)isInserted
+{
+    return !_pendingInsert && !FSIsEmptyKey([self _primaryKeyValue]);
+}
+
+#pragma mark Relationships
+
+/* Reloads already loaded to-many relationships in the background.  */
 - (void)refreshLoadedRelationships
 {
     var rels = [_entity relationships];
 
-    for (var i = 0; i < [rels count]; i++)
+    for (var i = 0; i < rels.length; i++)
     {
-        var rel = [rels objectAtIndex:i];
-        if ([rel type] == FSRelationshipTypeToOne)
-            continue;
+        var rel = rels[i];
 
-        [rel _refetchCachedArrayForKey:[self valueForKey:[rel bindingColumn] || [_entity pk]]];
+        if ([rel isToMany])
+            [rel _refetchCachedArrayForKey:[self valueForKey:[rel bindingColumn] || [_entity pk]]];
     }
 }
 
-// Geladene Beziehungen verwerfen, beim nächsten Zugriff werden sie frisch geholt
+/* Drops loaded relationships; they are fetched again on next access.  */
 - (void)invalidateLoadedRelationships
 {
     var rels = [_entity relationships];
 
-    for (var i = 0; i < [rels count]; i++)
-    {
-        var rel = [rels objectAtIndex:i];
-        [rel _dropCacheForKey:[self valueForKey:[rel bindingColumn] || [_entity pk]]];
-    }
+    for (var i = 0; i < rels.length; i++)
+        [rels[i] _dropCacheForKey:[self valueForKey:[rels[i] bindingColumn] || [_entity pk]]];
 }
 
+/* Re-reads the row from the server; the object itself stays the same instance.  */
 - (void)reload
 {
-    var pk = [_data objectForKey:_entity._pk];
+    var row = [[_entity store] _fetchRowForEntity:_entity primaryKey:[self _primaryKeyValue]];
 
-    if (_entity._pkcache) _entity._pkcache[pk] = undefined;
-    var fresh = [_entity objectWithPK:pk];
-
-    if(fresh) [self _refreshDataFromJSONObject:fresh._data];
+    if (row)
+        [self _refreshDataFromJSONObject:row];
 }
 
-- (void)_refreshDataFromJSONObject:(id)o
-{
-    for (var propName in o)
-    {
-        if (o.hasOwnProperty(propName))
-        {
-            var pnv = o[propName];
+#pragma mark Data
 
-            if(pnv !== nil && ![pnv isEqual:[_data objectForKey:propName]])
+- (void)_refreshDataFromJSONObject:(Object)aJSONObject
+{
+    if (!aJSONObject)
+        return;
+
+    for (var key in aJSONObject)
+    {
+        if (!aJSONObject.hasOwnProperty(key))
+            continue;
+
+        var value = aJSONObject[key],
+            current = [_data objectForKey:key];
+
+        if (value === nil || value === undefined)
+        {
+            if (current !== nil && current !== undefined)
             {
-                [self willChangeValueForKey:propName];
-                [_data setObject:pnv forKey:propName];
-                [self didChangeValueForKey:propName];
+                [self willChangeValueForKey:key];
+                [_data removeObjectForKey:key];
+                [self didChangeValueForKey:key];
             }
+        }
+        else if (!FSValuesEqual(value, current))
+        {
+            [self willChangeValueForKey:key];
+            [_data setObject:value forKey:key];
+            [self didChangeValueForKey:key];
         }
     }
 }
 
-- (void)_setDataFromJSONObject:(id)o
+- (void)_setDataFromJSONObject:(Object)aJSONObject
 {
     _data = [CPMutableDictionary dictionary];
-    for (var propName in o)
-        if (o.hasOwnProperty(propName) && o[propName] !== nil) _data.setValueForKey(propName, o[propName]);
+
+    for (var key in aJSONObject)
+        if (aJSONObject.hasOwnProperty(key) && aJSONObject[key] !== nil && aJSONObject[key] !== undefined)
+            [_data setObject:aJSONObject[key] forKey:key];
 }
 
-- (id)dictionary
+- (CPDictionary)dictionary
 {
-    var o = [_data copy];
-    if(_changes) [o addEntriesFromDictionary:_changes];
-    return o;
+    var dictionary = [CPMutableDictionary dictionaryWithDictionary:_data];
+
+    if (_changes)
+        [dictionary addEntriesFromDictionary:_changes];
+
+    return dictionary;
 }
 
+/* 0 = column, 1 = relationship, CPNotFound = neither  */
 - (int)typeOfKey:(CPString)aKey
 {
-    if( [[_entity columns] containsObject:aKey]) return 0;
-    if( [_entity relationshipWithName:aKey]) return 1;
+    if ([_entity isColumn:aKey])
+        return 0;
+
+    if ([_entity relationshipWithName:aKey])
+        return 1;
+
     return CPNotFound;
+}
+
+- (id)_rawValueForColumn:(CPString)aKey
+{
+    if (_changes && [_changes containsKey:aKey])
+        return [_changes objectForKey:aKey];
+
+    return [_data objectForKey:aKey];
 }
 
 - (id)valueForKey:(CPString)aKey synchronous:(BOOL)runSynced
 {
     var type = [self typeOfKey:aKey];
 
-    if(type == 0)
+    if (type === 0)
     {
-        var o = ([_changes objectForKey:aKey]) ? [_changes objectForKey:aKey] : [_data objectForKey:aKey];
+        var value = [self _rawValueForColumn:aKey];
+
+        if (value === [CPNull null])
+            value = nil;
+
         var formatter = [self formatterForColumnName:aKey] || [_entity formatterForColumnName:aKey];
-        if(formatter) return [formatter objectValueForString:o error:nil];
-        if([_entity isNumericColumn:aKey]) return [CPNumber numberWithInt:parseInt(o, 10)];
-        if (o && ![o isKindOfClass:[CPString class]]) {
-            if([o isKindOfClass:[CPArray class]] && [o count]) o = o[0];
-            if([o respondsToSelector:@selector(stringValue)]) o = [o stringValue];
-        }
-        return o;
-    }
-    else if(type == 1)
-    {
-        var rel = [_entity relationshipWithName:aKey];
-        var bindingColumn = [rel bindingColumn] || [_entity pk];
-        var isToMany = ([rel type] == FSRelationshipTypeToMany);
-        var myoptions = [CPMutableDictionary dictionary];
 
-        if ([rel type] == FSRelationshipTypeFuzzy) {
-            isToMany = YES;
-            [myoptions setObject:"1" forKey:"FSFuzzySearch"];
-        }
-        if (!isToMany || runSynced || [rel runSynced]) [myoptions setObject:"1" forKey:"FSSynchronous"];
+        if (formatter)
+            return [formatter objectValueForString:value error:nil];
 
-        var results = [rel fetchObjectsForKey:[self valueForKey:bindingColumn] options:myoptions];
-        if (isToMany) {
-            var defaults = rel._targetColumn ? [CPDictionary dictionaryWithObject:[self valueForKey:bindingColumn] forKey:rel._targetColumn] : @{};
-            if([results respondsToSelector:@selector(setDefaults:)]) [results setDefaults:defaults];
-            if([results respondsToSelector:@selector(setKvoKey:)]) { [results setKvoKey:aKey]; [results setKvoOwner:self]; }
-            return results;
+        if ([_entity isNumericColumn:aKey])
+        {
+            if (value === nil || value === "")
+                return nil;
+
+            var number = parseFloat(value);
+            return isNaN(number) ? nil : [CPNumber numberWithFloat:number];
         }
-        else return (results && [results count]) ? [results objectAtIndex:0] : nil;
+
+        if (value && ![value isKindOfClass:[CPString class]])
+        {
+            if ([value isKindOfClass:[CPArray class]] && [value count])
+                value = value[0];
+
+            if ([value respondsToSelector:@selector(stringValue)])
+                value = [value stringValue];
+        }
+
+        return value;
     }
-    else
+
+    if (type === 1)
     {
-        var propSEL = sel_getName(aKey);
-        if (propSEL && [self respondsToSelector:propSEL]) return [self performSelector:propSEL];
-        if (_entity._delegate && [_entity._delegate respondsToSelector:@selector(entity:valueForKey:synchronous:)])
-            return [_entity._delegate entity:_entity valueForKey:aKey synchronous:runSynced];
-        console.log("Key "+aKey+" is not a column in entity "+[_entity name]);
+        var rel = [_entity relationshipWithName:aKey],
+            bindingColumn = [rel bindingColumn] || [_entity pk],
+            isFuzzy = ([rel type] == FSRelationshipTypeFuzzy),
+            isToMany = [rel isToMany],
+            options = [CPMutableDictionary dictionary],
+            key = [self valueForKey:bindingColumn];
+
+        if (isFuzzy)
+            [options setObject:"1" forKey:"FSFuzzySearch"];
+
+        if (!isToMany || runSynced || [rel runSynced])
+            [options setObject:"1" forKey:"FSSynchronous"];
+
+        var results = [rel fetchObjectsForKey:key options:options];
+
+        if (!isToMany)
+            return (results && [results count]) ? [results objectAtIndex:0] : nil;
+
+        if (results && [results respondsToSelector:@selector(setDefaults:)])
+        {
+            [results setDefaults:rel._targetColumn ? [CPDictionary dictionaryWithObject:key forKey:rel._targetColumn] : @{}];
+            [results setKvoKey:aKey];
+            [results setKvoOwner:self];
+        }
+
+        return results;
     }
+
+    var selector = CPSelectorFromString(aKey);
+
+    if (selector && [self respondsToSelector:selector])
+        return [self performSelector:selector];
+
+    var delegate = [_entity delegate];
+
+    if (delegate && [delegate respondsToSelector:@selector(entity:valueForKey:synchronous:)])
+        return [delegate entity:_entity valueForKey:aKey synchronous:runSynced];
+
+    CPLog.warn("Key " + aKey + " is not a column in entity " + [_entity name]);
+
     return nil;
 }
 
-- (id)valueForKey:(CPString)aKey { return [self valueForKey:aKey synchronous:NO]; }
-
-- (void)setValue:(id)someval forKey:(CPString)aKey
+- (id)valueForKey:(CPString)aKey
 {
-    if (someval === nil) return;
-    var currentVal = [self valueForKey:aKey];
-    if (currentVal === someval) return;
+    return [self valueForKey:aKey synchronous:NO];
+}
+
+- (void)setValue:(id)aValue forKey:(CPString)aKey
+{
     var type = [self typeOfKey:aKey];
 
-    if(type == 0)
+    if (type !== 0)
     {
-        if(!_changes) _changes = [CPMutableDictionary dictionary];
-        [self willChangeValueForKey:aKey];
-        var formatter = [self formatterForColumnName:aKey] || [_entity formatterForColumnName:aKey];
-        if(formatter) someval = [formatter stringForObjectValue:someval];
-        [_changes setObject:someval forKey:aKey];
-        [self didChangeValueForKey:aKey];
+        var setter = CPSelectorFromString("set" + aKey.charAt(0).toUpperCase() + aKey.substring(1) + ":"),
+            delegate = [_entity delegate];
 
-        [[_entity store] writeChangesInObject:self];
+        if ([self respondsToSelector:setter])
+            [self performSelector:setter withObject:aValue];
+        else if (delegate && [delegate respondsToSelector:@selector(entity:setValue:forKey:object:)])
+            [delegate entity:_entity setValue:aValue forKey:aKey object:self];
+        else if (type === CPNotFound)
+            CPLog.warn("Cannot set " + aKey + ": not a column in entity " + [_entity name]);
 
-        if (![_entity isOptimisticColumn:aKey]) {
-            var allRels = [_entity relationships];
-            for(var i = 0; i<[allRels count]; i++) {
-                var rel = allRels[i];
-                [rel _invalidateCache];
-                [self willChangeValueForKey:[rel name]];
-                [self didChangeValueForKey:[rel name]];
-            }
+        return;
+    }
+
+    var formatter = [self formatterForColumnName:aKey] || [_entity formatterForColumnName:aKey],
+        newValue = (aValue === nil || aValue === undefined) ? [CPNull null] : aValue;
+
+    if (formatter && newValue !== [CPNull null])
+        newValue = [formatter stringForObjectValue:newValue];
+
+    if (FSValuesEqual([self _rawValueForColumn:aKey], newValue) ||
+        (newValue === [CPNull null] && [self _rawValueForColumn:aKey] === nil))
+        return;
+
+    if (!_changes)
+        _changes = [CPMutableDictionary dictionary];
+
+    [self willChangeValueForKey:aKey];
+    [_changes setObject:newValue forKey:aKey];
+    [self didChangeValueForKey:aKey];
+
+    [[_entity store] writeChangesInObject:self];
+
+    /* A changed column may change the result of any relationship.  */
+    if (![_entity isOptimisticColumn:aKey])
+    {
+        var rels = [_entity relationships];
+
+        for (var i = 0; i < rels.length; i++)
+        {
+            [rels[i] _invalidateCache];
+            [self willChangeValueForKey:[rels[i] name]];
+            [self didChangeValueForKey:[rels[i] name]];
         }
     }
 }
 
 - (id)valueForKeyPath:(CPString)aKeyPath
 {
-    var firstDot = aKeyPath.indexOf(".");
-    if (firstDot === CPNotFound) return [self valueForKey:aKeyPath];
-    var first = aKeyPath.substring(0, firstDot);
-    var rest = aKeyPath.substring(firstDot + 1);
-    var val = [self valueForKey:first synchronous:YES];
-    return [val valueForKeyPath:rest];
+    var dot = aKeyPath.indexOf(".");
+
+    if (dot === -1)
+        return [self valueForKey:aKeyPath];
+
+    var value = [self valueForKey:aKeyPath.substring(0, dot) synchronous:YES];
+
+    return value ? [value valueForKeyPath:aKeyPath.substring(dot + 1)] : nil;
 }
 
-- (void)setFormatter:(CPFormatter)f forColumnName:(CPString)n
+- (void)setFormatter:(CPFormatter)aFormatter forColumnName:(CPString)aName
 {
-    if(!_formatters) _formatters=[CPMutableDictionary dictionary];
-    [_formatters setObject:f forKey:n];
+    if (!_formatters)
+        _formatters = [CPMutableDictionary dictionary];
+
+    [_formatters setObject:aFormatter forKey:aName];
 }
 
-- (CPFormatter)formatterForColumnName:(CPString)n
+- (CPFormatter)formatterForColumnName:(CPString)aName
 {
-    return [_formatters objectForKey:n];
+    return [_formatters objectForKey:aName];
+}
+
+- (CPString)description
+{
+    return "<FSObject " + [_entity name] + " " + [[self dictionary] toJSON] + ">";
 }
 
 @end
