@@ -1,396 +1,330 @@
 /* -*-objc-*-
+   GSMarkupTagObjectAdditions.j - typed attribute parsing
 
+   Author: Nicola Pero <n.pero@mi.flashnet.it>
+   Author of Cappuccino port: Daniel Boehringer (2012)
 
- Author: Nicola Pero <n.pero@mi.flashnet.it>
- Date: January 2003
- Author of Cappuccino port: Daniel Boehringer (2012)
-
- This file is part of GNUstep Renaissance
-
- This library is free software; you can redistribute it and/or
- modify it under the terms of the GNU Library General Public
- License as published by the Free Software Foundation; either
- version 2 of the License, or (at your option) any later version.
-
- This library is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
- Library General Public License for more details.
-
- You should have received a copy of the GNU Library General Public
- License along with this library; see the file COPYING.LIB.
- If not, write to the Free Software Foundation,
- 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
- */
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
+*/
 
 @import "GSMarkupTagObject.j"
 
-function hexValueFromUnichars(a, b)
+/* Relative font sizes understood by font="...".  */
+var GSFontSizeWords = {
+    "tiny": 0.5,    "Tiny": 0.334,
+    "small": 0.8,   "Small": 0.667,
+    "medium": 1.0,
+    "big": 1.25,    "Big": 1.5,
+    "huge": 2.0,    "Huge": 3.0
+};
+
+function GSHexToColor(aHex)
 {
-    var result = 0;
+    var hex = aHex;
 
-    switch (a)
-    {
-        case '0': result += 0x00; break;
-        case '1': result += 0x10; break;
-        case '2': result += 0x20; break;
-        case '3': result += 0x30; break;
-        case '4': result += 0x40; break;
-        case '5': result += 0x50; break;
-        case '6': result += 0x60; break;
-        case '7': result += 0x70; break;
-        case '8': result += 0x80; break;
-        case '9': result += 0x90; break;
-        case 'A':
-        case 'a': result += 0xA0; break;
-        case 'B':
-        case 'b': result += 0xB0; break;
-        case 'C':
-        case 'c': result += 0xC0; break;
-        case 'D':
-        case 'd': result += 0xD0; break;
-        case 'E':
-        case 'e': result += 0xE0; break;
-        case 'F':
-        case 'f': result += 0xF0; break;
-        default: return -1;
-    }
+    if (hex.length === 3 || hex.length === 4)
+        hex = hex.replace(/(.)/g, "$1$1");
 
-    switch (b)
-    {
-        case '0': result += 0x0; break;
-        case '1': result += 0x1; break;
-        case '2': result += 0x2; break;
-        case '3': result += 0x3; break;
-        case '4': result += 0x4; break;
-        case '5': result += 0x5; break;
-        case '6': result += 0x6; break;
-        case '7': result += 0x7; break;
-        case '8': result += 0x8; break;
-        case '9': result += 0x9; break;
-        case 'A':
-        case 'a': result += 0xA; break;
-        case 'B':
-        case 'b': result += 0xB; break;
-        case 'C':
-        case 'c': result += 0xC; break;
-        case 'D':
-        case 'd': result += 0xD; break;
-        case 'E':
-        case 'e': result += 0xE; break;
-        case 'F':
-        case 'f': result += 0xF; break;
-        default: return -1;
-    }
+    if (!/^[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(hex))
+        return nil;
 
-    return (result / 255.);
+    var r = parseInt(hex.substring(0, 2), 16) / 255.0,
+        g = parseInt(hex.substring(2, 4), 16) / 255.0,
+        b = parseInt(hex.substring(4, 6), 16) / 255.0,
+        a = hex.length === 8 ? parseInt(hex.substring(6, 8), 16) / 255.0 : 1.0;
+
+    return [CPColor colorWithCalibratedRed:r green:g blue:b alpha:a];
 }
 
-/* The argument type is only used on systems without a working
- * CPInvocation.  */
-function getFontWithSelectorSize(selector, type, size)
+/*!
+    Parses a colour: a CPColor class method name without "Color" ("red",
+    "lightGray", "clear"), a hex code with or without "#" (RGB, RGBA, RRGGBB,
+    RRGGBBAA) or a CSS colour ("rgba(0,0,0,0.5)").
+*/
+function GSColorFromString(aString)
 {
-    var ms;
-    var i;
-    var nsfont = [CPFont class];
-    var result;
+    if (!aString || ![aString length])
+        return nil;
 
-    ms = [nsfont methodSignatureForSelector: selector];
-    i = [CPInvocation invocationWithMethodSignature: ms];
-    [i setSelector: selector];
-    [i setTarget: nsfont];
-    [i setArgument: size  atIndex: 2];
-    [i invoke];
-    return [i returnValue];
+    var value = [aString stringByTrimmingCharactersInSet:[CPCharacterSet whitespaceCharacterSet]],
+        clean = [value hasPrefix:@"#"] ? [value substringFromIndex:1] : value,
+        selector = CPSelectorFromString(clean + "Color");
+
+    if (/^[A-Za-z]+$/.test(clean) && [CPColor respondsToSelector:selector])
+        return [CPColor performSelector:selector];
+
+    var color = GSHexToColor(clean);
+
+    if (color)
+        return color;
+
+    if (/^(rgb|hsl)a?\(/i.test(value) && [CPColor respondsToSelector:@selector(colorWithCSSString:)])
+        return [CPColor colorWithCSSString:value];
+
+    return nil;
 }
-
 
 
 @implementation GSMarkupTagObject (TagLibraryAdditions)
 
-- (CPColor) colorValueForAttribute: (CPString)attribute
+#pragma mark - Scalars
+
+/*! 1 for yes/true/on/1, 0 for no/false/off/0, -1 if unset or unrecognised.  */
+- (int)boolValueForAttribute:(CPString)anAttribute
 {
-    var value = [_attributes objectForKey: attribute];
+    var value = [_attributes objectForKey:anAttribute];
 
-    if (value == nil)
-    {
+    if (value === nil || value === undefined)
+        return -1;
+
+    value = String(value).toLowerCase();
+
+    if (value === "y" || value === "yes" || value === "true" || value === "on" || value === "1")
+        return 1;
+
+    if (value === "n" || value === "no" || value === "false" || value === "off" || value === "0")
+        return 0;
+
+    return -1;
+}
+
+/*! Returns 0 when the attribute is missing or not a number.  */
+- (int)intValueForAttribute:(CPString)anAttribute
+{
+    var value = parseInt([_attributes objectForKey:anAttribute], 10);
+    return isNaN(value) ? 0 : value;
+}
+
+- (float)floatValueForAttribute:(CPString)anAttribute
+{
+    var value = parseFloat([_attributes objectForKey:anAttribute]);
+    return isNaN(value) ? 0 : value;
+}
+
+- (CPString)stringValueForAttribute:(CPString)anAttribute
+{
+    return [_attributes objectForKey:anAttribute];
+}
+
+- (CGSize)sizeValueForAttribute:(CPString)anAttribute
+{
+    var value = [_attributes objectForKey:anAttribute];
+
+    if (!value)
         return nil;
+
+    var parts = String(value).split(/[\s,x]+/);
+
+    if (parts.length < 2)
+        return nil;
+
+    var w = parseFloat(parts[0]),
+        h = parseFloat(parts[1]);
+
+    return (isNaN(w) || isNaN(h)) ? nil : CGSizeMake(w, h);
+}
+
+/*! "t r b l" (CSS order) or a single value for all four edges.  */
+- (CGInset)insetValueForAttribute:(CPString)anAttribute
+{
+    var value = [_attributes objectForKey:anAttribute];
+
+    if (value === nil)
+        return nil;
+
+    var parts = String(value).split(/[\s,]+/).map(parseFloat);
+
+    if (parts.some(isNaN))
+        return nil;
+
+    if (parts.length === 1)
+        return CGInsetMake(parts[0], parts[0], parts[0], parts[0]);
+
+    if (parts.length === 2)
+        return CGInsetMake(parts[0], parts[1], parts[0], parts[1]);
+
+    if (parts.length === 4)
+        return CGInsetMake(parts[0], parts[1], parts[2], parts[3]);
+
+    return nil;
+}
+
+/*! Maps a symbolic value through a JS object; logs unknown values.  */
+- (id)enumValueForAttribute:(CPString)anAttribute values:(Object)someValues
+{
+    var value = [_attributes objectForKey:anAttribute];
+
+    if (value === nil)
+        return nil;
+
+    if (someValues && someValues.hasOwnProperty(value))
+        return someValues[value];
+
+    var number = parseInt(value, 10);
+
+    if (!isNaN(number) && String(number) === String(value))
+        return number;
+
+    CPLog.warn("<" + [[self class] tagName] + ">: unknown value '" + value + "' for attribute '" + anAttribute + "'");
+
+    return nil;
+}
+
+/*! "a | b | c" with names mapped through a JS object.  */
+- (int)maskValueForAttribute:(CPString)anAttribute values:(Object)someValues
+{
+    var value = [_attributes objectForKey:anAttribute];
+
+    if (value === nil)
+        return nil;
+
+    var tokens = String(value).split("|"),
+        mask = 0;
+
+    for (var i = 0; i < tokens.length; i++)
+    {
+        var token = tokens[i].replace(/^\s+|\s+$/g, "");
+
+        if (!token.length)
+            continue;
+
+        if (someValues && someValues.hasOwnProperty(token) && someValues[token] !== undefined)
+            mask |= someValues[token];
+        else
+            CPLog.warn("<" + [[self class] tagName] + ">: unknown value '" + token + "' for attribute '" + anAttribute + "'.  Ignored.");
     }
 
-    /* Try [CPColor +valueColor].  */
+    return mask;
+}
+
+/*! Legacy API; dictionary values are CPNumbers.  */
+- (int)integerMaskValueForAttribute:(CPString)anAttribute withMaskValuesDictionary:(CPDictionary)aDictionary
+{
+    var values = {},
+        keys = [aDictionary allKeys];
+
+    for (var i = 0; i < keys.length; i++)
+        values[keys[i]] = [[aDictionary objectForKey:keys[i]] intValue];
+
+    return [self maskValueForAttribute:anAttribute values:values] || 0;
+}
+
+#pragma mark - Colours, fonts, images
+
+- (CPColor)colorValueForAttribute:(CPString)anAttribute
+{
+    var value = [_attributes objectForKey:anAttribute],
+        color = GSColorFromString(value);
+
+    if (value && !color)
+        CPLog.warn("<" + [[self class] tagName] + ">: cannot parse colour '" + value + "' for attribute '" + anAttribute + "'");
+
+    return color;
+}
+
+/*!
+    Parses a font specification made of space separated tokens:
+
+    - "system" (default) or "bold"/"boldSystem"
+    - a relative size: tiny, small, medium, big, huge (capitalised = more)
+    - a number: >= 6 is an absolute point size, < 6 a size factor
+    - anything else is a font family name, e.g. font="Helvetica bold 14"
+
+    The legacy attributes "fontSize" and "size" (used by <label>) give an
+    absolute point size.
+*/
+- (CPFont)fontValueForAttribute:(CPString)anAttribute
+{
+    var value = [_attributes objectForKey:anAttribute],
+        sizeAttribute = [_attributes objectForKey:@"fontSize"] || [_attributes objectForKey:@"size"];
+
+    if (!value && !(anAttribute === @"font" && sizeAttribute))
+        return nil;
+
+    var baseSize = [CPFont respondsToSelector:@selector(systemFontSize)] ? [CPFont systemFontSize] : 12,
+        pointSize = baseSize,
+        factor = 1.0,
+        bold = NO,
+        italic = NO,
+        family = nil,
+        tokens = value ? String(value).split(/\s+/) : [];
+
+    for (var i = 0; i < tokens.length; i++)
     {
-        var name = [CPString stringWithFormat: @"%@Color", value];
-        var selector = CPSelectorFromString (name);
+        var token = tokens[i];
 
-        if (selector != NULL  && [CPColor respondsToSelector: selector])
-        {
-            return [CPColor performSelector: selector];
-        }
-    }
+        if (!token.length)
+            continue;
 
-    /* Try RRGGBB or RRGGBBAA format.  */
-    if ([value length] == 6  ||  [value length] == 8)
-    {
-        var r, g, b, a;
+        if (GSFontSizeWords.hasOwnProperty(token))
+            factor = GSFontSizeWords[token];
+        else if (token === "bold" || token === "boldSystem" || token === "boldSystemFont")
+            bold = YES;
+        else if (token === "italic")
+            italic = YES;
+        else if (/^(system|systemFont|label|user|userFixedPitch|message|menu|title|toolTips|controlContent)$/.test(token))
+            ; /* the system font */
+        else if (/^[0-9.]+$/.test(token))
+        {
+            var number = parseFloat(token);
 
-        r = hexValueFromUnichars ([value characterAtIndex: 0],
-                                  [value characterAtIndex: 1]);
-        if (r == -1)
-        {
-            return nil;
-        }
-        g = hexValueFromUnichars ([value characterAtIndex: 2],
-                                  [value characterAtIndex: 3]);
-        if (g == -1)
-        {
-            return nil;
-        }
-        b = hexValueFromUnichars ([value characterAtIndex: 4],
-                                  [value characterAtIndex: 5]);
-        if (b == -1)
-        {
-            return nil;
-        }
-
-        if ([value length] == 8)
-        {
-            a = hexValueFromUnichars ([value characterAtIndex: 6],
-                                      [value characterAtIndex: 7]);
-            if (a == -1)
-            {
-                return nil;
-            }
+            if (number >= 6)
+                pointSize = number;
+            else if (number > 0)
+                factor = number;
         }
         else
-        {
-            a = 1.0;
-        }
-
-        return [CPColor colorWithCalibratedRed: r
-                                         green: g
-                                          blue: b
-                                         alpha: a];
+            family = family ? family + " " + token : token;
     }
 
-    return nil;
+    if (anAttribute === @"font" && sizeAttribute && !isNaN(parseFloat(sizeAttribute)))
+        pointSize = parseFloat(sizeAttribute);
+
+    pointSize *= factor;
+
+    if (family)
+    {
+        if (bold)
+            return [CPFont boldFontWithName:family size:pointSize italic:italic];
+
+        return [CPFont fontWithName:family size:pointSize italic:italic];
+    }
+
+    return bold ? [CPFont boldSystemFontOfSize:pointSize] : [CPFont systemFontOfSize:pointSize];
 }
 
-- (CPFont) fontValueForAttribute: (CPString)attribute
-{
-    var value = [_attributes objectForKey: attribute];
-    var pointSizeChange = 1;
-    var pointSizeChanged = NO;
-    var selector;
-    var type;
+/*!
+    Parses an image reference:
 
-    if (value == nil)
+    - "icon:name" or "icon:name:24" for a Material icon,
+    - a URL or a path ("images/logo.png"), resolved against the resources,
+    - otherwise a named image ([CPImage imageNamed:]).
+*/
+- (CPImage)imageValueForAttribute:(CPString)anAttribute
+{
+    var value = [_attributes objectForKey:anAttribute];
+
+    if (!value)
+        return nil;
+
+    if ([value hasPrefix:@"icon:"])
     {
+        var parts = value.split(":"),
+            size = parts.length > 2 ? parseFloat(parts[2]) : 16;
+
+        if ([CPImage respondsToSelector:@selector(imageWithIconNamed:size:)])
+            return [CPImage imageWithIconNamed:parts[1] size:CGSizeMake(size, size)];
+
         return nil;
     }
 
-    selector = @selector(labelFontOfSize:);
-    type = @"label";
+    if (value.indexOf("/") !== -1 || value.indexOf(".") !== -1)
     {
-        var a = [value componentsSeparatedByString: @" "];
-        var i, count = [a count];
-
-        for (i = 0; i < count; i++)
-        {
-            var token = [a objectAtIndex: i];
-            var found = NO;
-
-            switch ([token length])
-            {
-                case 3:
-                {
-                    if ([token isEqualToString: @"big"])
-                    {
-                        pointSizeChange = 1.25;
-                        found = YES;
-                    }
-                    else if ([token isEqualToString: @"Big"])
-                    {
-                        pointSizeChange = 1.5;
-                        found = YES;
-                    }
-                    break;
-                }
-                case 4:
-                {
-                    if ([token isEqualToString: @"huge"])
-                    {
-                        pointSizeChange = 2;
-                        found = YES;
-                    }
-                    else if ([token isEqualToString: @"Huge"])
-                    {
-                        pointSizeChange = 3;
-                        found = YES;
-                    }
-                    else if ([token isEqualToString: @"tiny"])
-                    {
-                        pointSizeChange = 0.5;
-                        found = YES;
-                    }
-                    else if ([token isEqualToString: @"Tiny"])
-                    {
-                        pointSizeChange = 0.334;
-                        found = YES;
-                    }
-
-                    break;
-                }
-                case 5:
-                {
-                    if ([token isEqualToString: @"small"])
-                    {
-                        pointSizeChange = 0.80;
-                        found = YES;
-                    }
-                    else if ([token isEqualToString: @"Small"])
-                    {
-                        pointSizeChange = 0.667;
-                        found = YES;
-                    }
-                    break;
-                }
-                case 6:
-                {
-                    if ([token isEqualToString: @"medium"])
-                    {
-                        pointSizeChange = 1;
-                        found = YES;
-                    }
-                    break;
-                }
-            }
-
-            if (found)
-            {
-                pointSizeChanged = YES;
-            }
-
-
-            if (!found)
-            {
-                var name;
-                var s;
-
-                name = [CPString stringWithFormat: @"%@FontOfSize:", token];
-                s = CPSelectorFromString (name);
-
-                if (s != NULL  && [CPFont respondsToSelector: s])
-                {
-                    selector = s;
-                    type = token;
-                    found = YES;
-                }
-            }
-            if (!found)
-            {
-                var g = [token floatValue];
-                if (g > 0)
-                {
-                    pointSizeChange = g;
-                    pointSizeChanged = YES;
-                }
-            }
-        }
+        var path = /^([a-z]+:|\/)/i.test(value) ? value : [[CPBundle mainBundle] pathForResource:value];
+        return [[CPImage alloc] initWithContentsOfFile:path];
     }
 
-    /* Get the font.  */
-    {
-        var f;
-
-        f = getFontWithSelectorSize (selector, type, 0);
-
-        if (pointSizeChanged)
-        {
-            var pointSize = [f pointSize];
-
-            pointSize = pointSize * pointSizeChange;
-
-            f = getFontWithSelectorSize (selector, type, pointSize);
-        }
-
-        return f;
-    }
-
-}
-
-- (int) integerMaskValueForAttribute: (CPString)attribute
-            withMaskValuesDictionary: (CPDictionary)dictionary
-{
-    var value = [_attributes objectForKey: attribute];
-    var integerMask = 0;
-
-    if (value == nil)
-    {
-        return 0;
-    }
-
-    {
-        var a = [value componentsSeparatedByString: @"|"];
-        var i, count = [a count];
-
-        for (i = 0; i < count; i++)
-        {
-            var token = [a objectAtIndex: i];
-            var tokenValue = nil;
-
-            token = [token stringByTrimmingCharactersInSet:
-                     [CPCharacterSet whitespaceAndNewlineCharacterSet]];
-            tokenValue = [dictionary objectForKey: token];
-
-            if (tokenValue == nil)
-            {
-                CPLog (@"Warning: <%@> has unknown value '%@' for attribute '%@'.  Ignored.",
-                       [[self class] tagName], token, attribute);
-            }
-            else
-            {
-                integerMask |= [tokenValue intValue];
-            }
-        }
-    }
-
-    return integerMask;
-}
-
-- (CPColor)colorValueForAttribute:(CPString)attribute
-{
-    var value = [_attributes objectForKey:attribute];
-    if (value == nil)
-        return nil;
-
-    var clean = value;
-    if ([clean hasPrefix:@"#"])
-        clean = [clean substringFromIndex:1];
-
-    var sel = CPSelectorFromString(clean + "Color");
-    if (sel && [CPColor respondsToSelector:sel])
-        return [CPColor performSelector:sel];
-
-    if (clean.length === 3)
-    {
-        var r = clean.charAt(0), g = clean.charAt(1), b = clean.charAt(2);
-        clean = r + r + g + g + b + b;
-    }
-
-    if (clean.length === 6 || clean.length === 8)
-    {
-        var r = parseInt(clean.substring(0, 2), 16) / 255.0;
-        var g = parseInt(clean.substring(2, 4), 16) / 255.0;
-        var b = parseInt(clean.substring(4, 6), 16) / 255.0;
-        var a = (clean.length === 8) ? (parseInt(clean.substring(6, 8), 16) / 255.0) : 1.0;
-
-        if (!isNaN(r) && !isNaN(g) && !isNaN(b))
-            return [CPColor colorWithCalibratedRed:r green:g blue:b alpha:a];
-    }
-
-    return nil;
+    return [CPImage imageNamed:value];
 }
 
 @end
-
-

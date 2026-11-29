@@ -1,186 +1,109 @@
 /* -*-objc-*-
-
+   GSMarkupTagControl.j - <control>, base of all control tags
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
-   Date: January 2003
    Author of Cappuccino port: Daniel Boehringer (2012)
 
-   This file is part of GNUstep Renaissance
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
+*/
 
-   This library is free software; you can redistribute it and/or
-   modify it under the terms of the GNU Library General Public
-   License as published by the Free Software Foundation; either
-   version 2 of the License, or (at your option) any later version.
-   
-   This library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
+/*
+ * Attributes: action, continuous, enabled, sendActionOn, textAlignment
+ * (left|right|center|justified|natural), verticalAlignment
+ * (top|center|bottom), font, textColor, controlSize (mini|small|regular),
+ * lineBreakMode (wordWrap|charWrap|clip|truncateHead|truncateTail|
+ * truncateMiddle), stringValue, intValue, doubleValue.
+ * The target is an outlet: target="#controller".
+ */
 
-   You should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
-*/ 
 @import "GSMarkupTagView.j"
 
-@implementation GSMarkupTagControl:  GSMarkupTagView;
+var GSTextAlignmentValues = nil,
+    GSVerticalTextAlignmentValues = nil,
+    GSControlSizeValues = nil,
+    GSLineBreakModeValues = nil,
+    GSEventMaskValues = nil;
 
-+ (CPString) tagName
+function GSControlValueTables()
 {
-  return @"control";
+    if (GSTextAlignmentValues)
+        return;
+
+    GSTextAlignmentValues = {
+        "left": CPLeftTextAlignment, "right": CPRightTextAlignment, "center": CPCenterTextAlignment,
+        "justified": CPJustifiedTextAlignment, "natural": CPNaturalTextAlignment
+    };
+
+    GSVerticalTextAlignmentValues = {
+        "top": CPTopVerticalTextAlignment, "center": CPCenterVerticalTextAlignment, "bottom": CPBottomVerticalTextAlignment
+    };
+
+    GSControlSizeValues = {
+        "mini": CPMiniControlSize, "small": CPSmallControlSize, "regular": CPRegularControlSize
+    };
+
+    GSLineBreakModeValues = {
+        "wordWrap": CPLineBreakByWordWrapping, "charWrap": CPLineBreakByCharWrapping,
+        "clip": CPLineBreakByClipping, "truncateHead": CPLineBreakByTruncatingHead,
+        "truncateTail": CPLineBreakByTruncatingTail, "truncateMiddle": CPLineBreakByTruncatingMiddle
+    };
+
+    /* Only masks that exist in this Cappuccino version.  */
+    var candidates = {
+        "leftMouseDown": "CPLeftMouseDownMask", "leftMouseUp": "CPLeftMouseUpMask",
+        "rightMouseDown": "CPRightMouseDownMask", "rightMouseUp": "CPRightMouseUpMask",
+        "otherMouseDown": "CPOtherMouseDownMask", "otherMouseUp": "CPOtherMouseUpMask",
+        "mouseMoved": "CPMouseMovedMask", "leftMouseDragged": "CPLeftMouseDraggedMask",
+        "rightMouseDragged": "CPRightMouseDraggedMask", "otherMouseDragged": "CPOtherMouseDraggedMask",
+        "mouseEntered": "CPMouseEnteredMask", "mouseExited": "CPMouseExitedMask",
+        "keyDown": "CPKeyDownMask", "keyUp": "CPKeyUpMask", "flagsChanged": "CPFlagsChangedMask",
+        "appKitDefined": "CPAppKitDefinedMask", "appKeyDefined": "CPAppKitDefinedMask",
+        "systemDefined": "CPSystemDefinedMask", "applicationDefined": "CPApplicationDefinedMask",
+        "periodic": "CPPeriodicMask", "cursorUpdate": "CPCursorUpdateMask",
+        "scrollWheel": "CPScrollWheelMask", "anyEvent": "CPAnyEventMask"
+    };
+
+    GSEventMaskValues = {};
+
+    var globalObject = (typeof window !== "undefined") ? window : global;
+
+    for (var name in candidates)
+        if (candidates.hasOwnProperty(name) && globalObject[candidates[name]] !== undefined)
+            GSEventMaskValues[name] = globalObject[candidates[name]];
 }
 
-+ (Class) platformObjectClass
+
+@implementation GSMarkupTagControl : GSMarkupTagView
+
++ (CPString)tagName
 {
-  return [CPControl class];
+    return @"control";
 }
 
-- (id) initPlatformObject: (id)platformObject
++ (Class)platformObjectClass
 {
-  platformObject = [platformObject init];
-  
-  /* action */
-  {
-    var action = [_attributes objectForKey: @"action"];
-  
-    if (action != nil)    
-      {
-	var selector = CPSelectorFromString (action);
-	if (selector == NULL)
-	  {
-	    CPLog (@"Warning: <%@> has non-existing action '%@'.  Ignored.",
-		   [[self class] tagName], action);
-	  }
-	else
-	  {
-	    [platformObject setAction: selector];
-	  }
-      }
-  }
+    return [CPControl class];
+}
 
-  /* continuous */
-  {
-    var continuous = [self boolValueForAttribute: @"continuous"];
-    
-    if (continuous == 1)
-      {
-	[platformObject setContinuous: YES];
-      }
-    else if (continuous == 0)
-      {
-	[platformObject setContinuous: NO];
-      }
-  }
++ (CPArray)attributeSpecs
+{
+    GSControlValueTables();
 
-  /* enabled */
-  {
-    var enabled = [self boolValueForAttribute: @"enabled"];
-    
-    if (enabled == 1)
-      {
-	[platformObject setEnabled: YES];
-      }
-    else if (enabled == 0)
-      {
-	[platformObject setEnabled: NO];
-      }
-  }
-
-  /* tag */
-  {
-    var tag = [_attributes objectForKey: @"tag"];
-    if (tag != nil)
-      {
-	[platformObject setTag: [tag intValue]];
-      }
-  }
-
-  /* sendActionOn */
-  {
-    var sendActionOn = [_attributes objectForKey: @"sendActionOn"];
-    if (sendActionOn != nil)
-      {
-	var maskValuesDictionary;
-	var mask = -1;
-
-	maskValuesDictionary 
-	  = [CPDictionary
-	      dictionaryWithObjectsAndKeys:
-		[CPNumber numberWithInt: CPLeftMouseDownMask], @"leftMouseDown",
-	      [CPNumber numberWithInt: CPLeftMouseUpMask], @"leftMouseUp",
-	      [CPNumber numberWithInt: CPRightMouseDownMask], @"rightMouseDown",
-	      [CPNumber numberWithInt: CPRightMouseUpMask], @"rightMouseUp",
-	      [CPNumber numberWithInt: CPMouseMovedMask], @"mouseMoved",
-	      [CPNumber numberWithInt: CPLeftMouseDraggedMask], @"leftMouseDragged",
-	      [CPNumber numberWithInt: CPRightMouseDraggedMask], @"rightMouseDragged",
-	      [CPNumber numberWithInt: CPMouseEnteredMask], @"mouseEntered",
-	      [CPNumber numberWithInt: CPMouseExitedMask], @"mouseExited",
-	      [CPNumber numberWithInt: CPKeyDownMask], @"keyDown",
-	      [CPNumber numberWithInt: CPKeyUpMask], @"keyUp",
-	      [CPNumber numberWithInt: CPFlagsChangedMask], @"flagsChanged",
-	      [CPNumber numberWithInt: CPAppKitDefinedMask], @"appKeyDefined",
-	      [CPNumber numberWithInt: CPSystemDefinedMask], @"systemDefined",
-	      [CPNumber numberWithInt: CPApplicationDefinedMask], @"applicationDefined",
-	      [CPNumber numberWithInt: CPPeriodicMask], @"periodic",
-	      [CPNumber numberWithInt: CPCursorUpdateMask], @"cursorUpdate",
-	      [CPNumber numberWithInt: CPScrollWheelMask], @"scrollWheel",
-	      [CPNumber numberWithInt: CPOtherMouseDownMask], @"otherMouseDown",
-	      [CPNumber numberWithInt: CPOtherMouseUpMask], @"otherMouseUp",
-	      [CPNumber numberWithInt: CPOtherMouseDraggedMask], @"otherMouseDragged",
-	      [CPNumber numberWithInt: CPAnyEventMask], @"anyEvent"];
-
-	mask = [self integerMaskValueForAttribute: @"sendActionOn"
-		     withMaskValuesDictionary: maskValuesDictionary];
-	[platformObject sendActionOn: mask];
-      }
-  }
-
-  /* textAlignment */
-  {
-    var alignment = [_attributes objectForKey: @"textAlignment"];
-
-    /* Backwards-compatible check introduced on 27 Feb 2008, will be
-     * removed on 27 Feb 2009.
-     */
-    if (alignment == nil)
-      {
-	/* Check for the old name "align"  */
-	alignment = [_attributes objectForKey: @"align"];
-
-	if (alignment != nil)
-	  {
-	    CPLog (@"The 'align' attribute has been renamed to 'textAlignment'.  Please update your gsmarkup files");
-	  }
-      }
-    
-    if (alignment != nil)
-      {
-	if ([alignment isEqualToString: @"left"])
-	  {
-	    [platformObject setAlignment: CPLeftTextAlignment];
-	  }
-	else if ([alignment isEqualToString: @"right"])
-	  {
-	    [platformObject setAlignment: CPRightTextAlignment];
-	  }
-	else if ([alignment isEqualToString: @"center"])    
-	  {
-	    [platformObject setAlignment: CPCenterTextAlignment];
-	  }
-      }
-  }
-
-  /* font */
-  {
-    var f = [self fontValueForAttribute: @"font"];
-    if (f != nil)
-      {
-	[platformObject setFont: f];
-      }
-  }
-
-  return platformObject;
+    return [super attributeSpecs].concat([
+        GSAttr(@"action",               GSMarkupSelectorAttribute,  @selector(setAction:)),
+        GSAttr(@"continuous",           GSMarkupBoolAttribute,      @selector(setContinuous:)),
+        GSAttr(@"enabled",              GSMarkupBoolAttribute,      @selector(setEnabled:)),
+        GSAttr(@"sendActionOn",         GSMarkupMaskAttribute,      @selector(sendActionOn:),           GSEventMaskValues),
+        GSAttr(@"align",                GSMarkupEnumAttribute,      @selector(setAlignment:),           GSTextAlignmentValues),
+        GSAttr(@"textAlignment",        GSMarkupEnumAttribute,      @selector(setAlignment:),           GSTextAlignmentValues),
+        GSAttr(@"verticalAlignment",    GSMarkupEnumAttribute,      @selector(setVerticalAlignment:),   GSVerticalTextAlignmentValues),
+        GSAttr(@"controlSize",          GSMarkupEnumAttribute,      @selector(setControlSize:),         GSControlSizeValues),
+        GSAttr(@"lineBreakMode",        GSMarkupEnumAttribute,      @selector(setLineBreakMode:),       GSLineBreakModeValues),
+        GSAttr(@"font",                 GSMarkupFontAttribute,      @selector(setFont:)),
+        GSAttr(@"textColor",            GSMarkupColorAttribute,     @selector(setTextColor:)),
+        GSAttr(@"intValue",             GSMarkupIntAttribute,       @selector(setIntValue:)),
+        GSAttr(@"doubleValue",          GSMarkupFloatAttribute,     @selector(setDoubleValue:))
+    ]);
 }
 
 @end
