@@ -1,67 +1,56 @@
 /* -*-objc-*-
-
+   GSMarkupAwaker.j - sends -awakeFromGSMarkup to decoded objects
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
-   Date: January 2003
    Author of Cappuccino port: Daniel Boehringer (2012)
 
-   This file is part of GNUstep Renaissance
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
+*/
 
-   This library is free software; you can redistribute it and/or
-   modify it under the terms of the GNU Library General Public
-   License as published by the Free Software Foundation; either
-   version 2 of the License, or (at your option) any later version.
-   
-   This library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
+@import <Foundation/Foundation.j>
 
-   You should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
-*/ 
-
-@import <Foundation/CPObject.j>
-
-@implementation GSMarkupAwaker:CPObject
-
-- (id) init
+@implementation GSMarkupAwaker : CPObject
 {
-  _objects = [CPMutableSet new];
-
-  return self;
+    /* Ordered, so that objects are awoken in the order they were decoded.  */
+    CPMutableArray  _objects;
 }
 
-- (void) dealloc
+- (id)init
 {
-  [super dealloc];
+    self = [super init];
+
+    if (self)
+        _objects = [];
+
+    return self;
 }
 
-- (void) registerObject: (id)object
+- (void)registerObject:(id)anObject
 {
-  [_objects addObject: object];
+    if (anObject && _objects.indexOf(anObject) === -1)
+        _objects.push(anObject);
 }
 
-- (void) deregisterObject: (id)object
+- (void)deregisterObject:(id)anObject
 {
-  [_objects removeObject: object];
+    var index = _objects.indexOf(anObject);
+
+    if (index !== -1)
+        _objects.splice(index, 1);
 }
 
-- (void) awakeObjects
+- (void)awakeObjects
 {
-  var e = [_objects objectEnumerator];
-  var object;
+    /* Copy: an awakening object may load further markup.  */
+    var objects = _objects.slice();
 
-  while ((object = [e nextObject]) != nil)
+    for (var i = 0; i < objects.length; i++)
     {
-      if ([object respondsToSelector: @selector(awakeFromGSMarkup)])
-      {
-	[object awakeFromGSMarkup];
-      }
+        var object = objects[i];
+
+        if ([object respondsToSelector:@selector(awakeFromGSMarkup)])
+            [object awakeFromGSMarkup];
     }
 }
 
 @end
-
