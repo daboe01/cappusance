@@ -1,5 +1,5 @@
 /* -*-objc-*-
-
+   CPViewSize.j - minimum size computation for views
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
    Date: January 2003
@@ -11,196 +11,153 @@
    modify it under the terms of the GNU Library General Public
    License as published by the Free Software Foundation; either
    version 2 of the License, or (at your option) any later version.
-   
-   This library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
+*/
 
-   You should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
-*/ 
-@import <AppKit/CPView.j>
-@import <AppKit/CPControl.j>
-@import <AppKit/CPBox.j>
-@import <AppKit/CPSplitView.j>
-@import <AppKit/CPTextField.j>
-@import <AppKit/CPImageView.j>
-@import <AppKit/CPColorWell.j>
+@import <AppKit/AppKit.j>
+
 
 @implementation CPView (sizeToContent)
 
-- (void) sizeToFitContent
+/*
+ * A generic view has no idea what its content is: we trust that whoever
+ * set it up sized it correctly, so the current size is the minimum size.
+ */
+- (void)sizeToFitContent
 {
-  /* In the general case of a general view, this is a no-op.  We have
-   * no idea how to fit the size to the content; we trust that whoever
-   * set up the view set up the width and height to be the right ones
-   * for the content.  This has the additional benefit that
-   * -minimuSizeForContent will return the current size of the view as
-   * the minimum; ie, unless we know otherwise, we assume that the
-   * view has been sized to display its content properly and we don't
-   * want to shrink it.
-   */
 }
 
-- (CPSize) minimumSizeForContent
+- (CGSize)minimumSizeForContent
 {
-  var oldFrame;
-  var minimumSize;
+    var oldFrame = [self frame];
 
-  /* Save the oldFrame.  */
-  oldFrame = [self frame];
-  
-  /* Resize the view to fit the contents ... this is the only
-   * way available in the AppKit to get the minimum size.  */
-  [self sizeToFitContent];
+    [self sizeToFitContent];
 
-  /* Get the minimum size by reading the frame.  */
-  minimumSize = [self frame].size;
-  
-  /* Restore the original frame.  */
-  [self setFrame: oldFrame];
-  
-  return minimumSize;
+    var minimumSize = CGSizeMakeCopy([self frameSize]);
+
+    [self setFrame:oldFrame];
+
+    return minimumSize;
 }
 
 @end
+
 
 @implementation CPControl (sizeToContent)
 
-- (void) sizeToFitContent
+- (void)sizeToFitContent
 {
-  if([self respondsToSelector:@selector(sizeToFit) ]) [self sizeToFit];
+    if ([self respondsToSelector:@selector(sizeToFit)])
+        [self sizeToFit];
 }
 
 @end
 
-/* CPBox comments - make sure you realize that CPBox -sizeToFit calls
- * the contentView's -sizeToFit method.  If you want the CPBox
-  contentview to have a hardcoded frame which is not the minimum
- * size, you need to embed it in a [hv]box before putting it in
- * the CPBox, to make sure this hardcoded frame overrides the minimum
- * size.
+
+/*
+ * CPBox -sizeToFit sizes to its content view.  To give a box content a
+ * hardcoded size that is not its minimum, wrap the content in an hbox/vbox.
  */
 @implementation CPBox (sizeToContent)
 
-- (void) sizeToFitContent
+- (void)sizeToFitContent
 {
-  [self sizeToFit];
+    [self sizeToFit];
 }
 
 @end
 
-/* CPSplitView's sizeToContent makes the splitview just big enough
- * to display its subviews, plus the dividers.  
- *
- * NB: (not really relevant any longer, but for future memories of
- * past problems) the default implementation of setting a CPZeroSize
-  would not work because resizing a splitview resizes all subviews,
- * and resizing a splitview to a zero size, at least on GNUstep,
- * resizes all subviews to have zero size, losing all size
- * relationships between them ... it's an unrecoverable operation on
- * GNUstep.
- */
+
+/* Just big enough to show all subviews plus the dividers.  */
 @implementation CPSplitView (sizeToContent)
-- (void) sizeToFitContent
+
+- (void)sizeToFitContent
 {
-  var newSize = CPMakeSize(0,0);
-  var subviews = [self subviews];
-  var i, count = [subviews count];
-  var dividerThickness = [self dividerThickness];
+    var subviews = [self subviews],
+        count = [subviews count],
+        newSize = CGSizeMakeZero();
 
-  if (count == 0)
+    if (count === 0)
     {
-      [self setFrameSize: newSize];
-      return;
+        [self setFrameSize:newSize];
+        return;
     }
 
-  if ([self isVertical])
+    var isVertical = [self isVertical];
+
+    for (var i = 0; i < count; i++)
     {
-      var subview = [subviews objectAtIndex: 0];
-      var subviewRect = [subview frame];
+        var size = [subviews[i] frameSize];
 
-      newSize.height = subviewRect.size.height;
-
-      for (i = 0; i < count; i++)
-	{
-	  subview = [subviews objectAtIndex: i];
-	  subviewRect = [subview frame];
-	  
-	  newSize.width += subviewRect.size.width;
-	}
-      
-      newSize.width += dividerThickness * (count - 1);
+        if (isVertical)
+        {
+            newSize.width += size.width;
+            newSize.height = MAX(newSize.height, size.height);
+        }
+        else
+        {
+            newSize.height += size.height;
+            newSize.width = MAX(newSize.width, size.width);
+        }
     }
-  else
-    {
-      var subview = [subviews objectAtIndex: 0];
-      var subviewRect = [subview frame];
 
-      newSize.width = subviewRect.size.width;
+    var dividers = [self dividerThickness] * (count - 1);
 
-      for (i = 0; i < count; i++)
-	{
-	  subview = [subviews objectAtIndex: i];
-	  subviewRect = [subview frame];
-	  
-	  newSize.height += subviewRect.size.height;
-	}
-      
-      newSize.height += dividerThickness * (count - 1);
-    }
-  
-  [self setFrameSize: newSize];
+    if (isVertical)
+        newSize.width += dividers;
+    else
+        newSize.height += dividers;
+
+    [self setFrameSize:newSize];
 }
+
 @end
 
+
+/* Text fields should get a reasonable size even when empty.  */
 @implementation CPTextField (sizeToContent)
 
-/* We want text fields to get a reasonable size when empty.  */
-- (void) sizeToFitContent
+- (void)sizeToFitContent
 {
-  var stringValue = [self stringValue];
-  
-  if (stringValue == nil  ||  [stringValue length] == 0)
+    var stringValue = [self stringValue];
+
+    if (!stringValue || [stringValue length] === 0)
     {
-      [self setStringValue: @"Nicola"];
-      [self sizeToFit];
-      [self setStringValue: @""];
+        [self setStringValue:@"Nicola"];
+        [self sizeToFit];
+        [self setStringValue:@""];
     }
-  else
-    {
-      [self sizeToFit];
-    }
+    else
+        [self sizeToFit];
 }
 
 @end
 
 
-/* CPImageView does not support sizeToFit on Apple!  The following
- * hack only works after the image has just been set.  */
+/* Only meaningful right after the image has been set.  */
 @implementation CPImageView (sizeToContent)
-- (void) sizeToFitContent
+
+- (void)sizeToFitContent
 {
-  [self setFrameSize: [[self image] size]];
+    var image = [self image];
+
+    if (image && [image size])
+        [self setFrameSize:[image size]];
 }
+
 @end
 
-/* CPColorWell does not have a working sizeToFit; let's just implement
- * it to use a minimum size of 52x30, which is roughly Gorm's default
- * color well size.  */
+
+/* Roughly Gorm's default colour well size.  */
 @implementation CPColorWell (sizeToContent)
 
-- (void) sizeToFitContent
+- (void)sizeToFitContent
 {
-  [self setFrameSize: [self minimumSizeForContent]];
+    [self setFrameSize:[self minimumSizeForContent]];
 }
 
-- (CPSize) minimumSizeForContent
+- (CGSize)minimumSizeForContent
 {
-  return CPMakeSize (52, 30);
+    return CGSizeMake(52, 30);
 }
 
 @end

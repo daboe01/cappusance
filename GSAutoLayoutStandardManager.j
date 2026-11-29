@@ -1,5 +1,5 @@
 /* -*-objc-*-
-
+   GSAutoLayoutStandardManager.j
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
    Date: January 2003
@@ -11,345 +11,158 @@
    modify it under the terms of the GNU Library General Public
    License as published by the Free Software Foundation; either
    version 2 of the License, or (at your option) any later version.
-   
-   This library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
-
-   You should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
-*/ 
+*/
 
 @import "GSAutoLayoutManager.j"
+
+/*
+ * Line parts get the size of their largest segment; extra space is shared
+ * equally between line parts that expand.
+ */
 @implementation GSAutoLayoutStandardManager : GSAutoLayoutManager
 {
-  /* Cached number of line parts with expand set to YES.  Computed
-   * during minimum layout.  */
-  int _numberOfExpandingLineParts;
+    int _numberOfExpandingLineParts;
 }
 
-
-- (id) init
+- (BOOL)internalUpdateMinimumLayout
 {
-  return [super init];
-}
+    [self internalUpdateLineParts];
 
-- (void) dealloc
-{
-  [super dealloc];
-}
-
-- (BOOL) internalUpdateMinimumLayout
-{
-  /* Identify the special segments with span != 1 and store
-   * them in this array.
-   */
-  var specialSegments = [CPMutableArray new];
-  var e = [_lines objectEnumerator];
-  var line;
-
-  while ((line = [e nextObject]) != nil) 
+    /* 1. Hardcoded line part information.  */
+    for (var i = 0; i < _lineParts.length; i++)
     {
-      var i, count = [line._segments count];
-      
-      for (i = 0; i < count; i++)
-	{
-	  var segment;
-	  
-	  segment = [line._segments objectAtIndex: i];
-	  if (segment._span > 1)
-	    {
-	      [specialSegments addObject: segment];
-	    }
-	}
+        var linePart = _lineParts[i],
+            info = linePart._info;
+
+        if (info)
+        {
+            linePart._minimumLayout.length = info._minimumLength;
+
+            if (info._alwaysExpands)
+                linePart._expands = YES;
+        }
     }
 
-  [self internalUpdateLineParts];
+    /* 2. Segments spanning a single line part.  Segments with a larger span
+     *    are dealt with afterwards.  */
+    var specialSegments = [];
 
-  /* We now work on the _minimumLayout of the line parts; please note
-   * that we only work on the length for now, and ignore the
-   * position.  */
-
-  /* If there are any minimumLength set for line parts, set them as
-   * initial lengths for them.  */
-  {
-    var i, count = [_lineParts count];
-    for (i = 0; i < count; i++)
-      {
-	var linePart;
-	var linePartInfo;
-	
-	linePart = [_lineParts objectAtIndex: i];
-	linePartInfo = linePart._info;
-	
-	if (linePartInfo != nil)
-	  {
-	    (linePart._minimumLayout).length = linePartInfo._minimumLength;
-
-	    /* Since we're there, also set the expand flag.  Just in
-	     * case we never work on this line part again.  */
-	    if (linePartInfo._alwaysExpands == YES)
-	      {
-		linePart._expands = YES;
-	      }
-	  }
-      }
-  }
-  
-  /* Now determine the minimum length of each line part, ignoring
-   * special segments.  */
-  e = [_lines objectEnumerator];
-  
-  while ((line = [e nextObject]) != nil) 
+    for (var i = 0; i < _lines.length; i++)
     {
-      var i, count = [line._segments count];
-      
-      for (i = 0; i < count; i++)
-	{
-	  var segment;
-	  
-	  segment = [line._segments objectAtIndex: i];
-	  
-	  if (segment._span > 1)
-	    {
-	      /* ignore (for now - it will be dealt with in the
-	       * second loop below).  */
-	    }
-	  else
-	    {
-	      /* Update autolayout information on this line part:
-	       * consider the existing _minimumLayout.length, the
-	       * minimLength of this segment, and any _minimumLength
-	       * set for the line part.  Also update information on
-	       * the expand flag.
-	       */
-	      var linePart;
-	      var minLinePartLength;
+        var segments = _lines[i]._segments;
 
-	      linePart = [_lineParts objectAtIndex: segment._linePart];
+        for (var j = 0; j < segments.length; j++)
+        {
+            var segment = segments[j];
 
-	      minLinePartLength = segment._minBorder 
-		+ segment._minimumContentsLength 
-		+ segment._maxBorder;
+            if (segment._span > 1)
+            {
+                specialSegments.push(segment);
+                continue;
+            }
 
-	      minLinePartLength = Math.max ((linePart._minimumLayout).length,
-				       minLinePartLength);
+            var linePart = _lineParts[segment._linePart];
 
-	      if (segment._alignment == GSAutoLayoutExpand
-		  || segment._alignment == GSAutoLayoutWeakExpand)
-		{
-		  linePart._expands = YES;
-		}
-	      
-	      /* Use any special information that was set for this
-	       * line part.  */
-	      {
-		var info;
-		info = linePart._info;
-		
-		if (info != nil)
-		  {
-		    /* info._minimumLength and info._alwaysExpand
-		     * have already been dealt with.  */
-		    if (info._neverExpands == YES)
-		      {
-			linePart._expands = NO;
-		      }
-		  }
-	      }
+            linePart._minimumLayout.length = Math.max(linePart._minimumLayout.length, [segment minimumLength]);
 
-	      (linePart._minimumLayout).length = minLinePartLength;
-	    }
-	}
+            if ([segment expands])
+                linePart._expands = YES;
+
+            if (linePart._info && linePart._info._neverExpands)
+                linePart._expands = NO;
+        }
     }
 
-  /* Now work out what to do with the special segments.  */
-  {
-    var i, count = [specialSegments count];
+    /* 3. Segments spanning multiple line parts.  */
+    for (var i = 0; i < specialSegments.length; i++)
+    {
+        var segment = specialSegments[i],
+            length = 0,
+            linePartsWhichExpand = 0,
+            segmentMinimumLength = [segment minimumLength];
 
-    for (i = 0; i < count; i++)
-      {
-	var segment;
-	var j;
-	var length = 0;
-	var linePartsWhichExpand = 0;
-	var segmentMinimumLength;
+        for (var j = 0; j < segment._span; j++)
+        {
+            var linePart = _lineParts[segment._linePart + j];
 
-	segment = [specialSegments objectAtIndex: i];
+            length += linePart._minimumLayout.length;
 
-	segmentMinimumLength = segment._minBorder 
-	  + segment._minimumContentsLength + segment._maxBorder;
-	
-	/* Compute the (current) total length of the line parts
-	 * spanned by this segment.  */
-	for (j = 0; j < segment._span; j++)
-	  {
-	    var linePart;
+            if (linePart._expands)
+                linePartsWhichExpand++;
+        }
 
-	    linePart = [_lineParts objectAtIndex: segment._linePart + j];
-	    length += (linePart._minimumLayout).length;
-	    if (linePart._expands)
-	      {
-		linePartsWhichExpand++;
-	      }
-	  }
+        if (length < segmentMinimumLength)
+        {
+            /* Prefer enlarging the expanding line parts; otherwise distribute
+             * the ugliness over all of them.  */
+            var divisor = linePartsWhichExpand > 0 ? linePartsWhichExpand : segment._span,
+                enlargeBy = (segmentMinimumLength - length) / divisor;
 
-	/* If it's not enough to display the segment, expand the
-	 * line parts.  */
-	if (length < segmentMinimumLength)
-	  {
-	    /* If some line parts are marked as expanding, expand them
-	     * rather than the line parts not marked as expanding.  */
-	    if (linePartsWhichExpand > 0)
-	      {
-		var enlargeBy = (segmentMinimumLength - length) 
-		  / linePartsWhichExpand;
+            for (var j = 0; j < segment._span; j++)
+            {
+                var linePart = _lineParts[segment._linePart + j];
 
-		for (j = 0; j < segment._span; j++)
-		  {
-		    var linePart;
-		   
-		    linePart = [_lineParts objectAtIndex: segment._linePart + j];
-		    if (linePart._expands)
-		      {
-			(linePart._minimumLayout).length += enlargeBy;
-		      }
-		  }
-	      }
-	    else
-	      {
-		/* Else expands all line parts of the same amount to
-		 * distribute the ugliness on all line parts.  */
-		var enlargeBy = (segmentMinimumLength - length) 
-		  / segment._span;
+                if (linePartsWhichExpand === 0 || linePart._expands)
+                    linePart._minimumLayout.length += enlargeBy;
+            }
+        }
 
-		for (j = 0; j < segment._span; j++)
-		  {
-		    var linePart;
-		   
-		    linePart = [_lineParts objectAtIndex: segment._linePart + j];
-		    (linePart._minimumLayout).length += enlargeBy;
-		  }
-	      }
-	  }
+        if ([segment expands] && linePartsWhichExpand === 0)
+        {
+            for (var j = 0; j < segment._span; j++)
+                _lineParts[segment._linePart + j]._expands = YES;
+        }
+    }
 
-	/* If the segment might need to expand in the future, but no
-	 * line parts expand, then mark them all as expanding to
-	 * distribute the ugliness between all of them.  */
-	if ((segment._alignment == GSAutoLayoutExpand
-	     || segment._alignment == GSAutoLayoutWeakExpand)
-	    &&  linePartsWhichExpand == 0)
-	  {
-	    for (j = 0; j < segment._span; j++)
-	      {
-		var linePart;
-
-		linePart = [_lineParts objectAtIndex: segment._linePart + j];
-		linePart._expands = YES;
-	      }
-	  }
-      }
-  }
-
-  /* First, compute the _minimumLayout.position of all line parts.  */
-  {
+    /* 4. Positions.  */
     var position = 0;
-    var i, count = [_lineParts count];
 
-    for (i = 0; i < count; i++)
-      {
-	var linePart;
-	
-	linePart = [_lineParts objectAtIndex: i];
-	(linePart._minimumLayout).position = position;
-	position += (linePart._minimumLayout).length;
-      }
+    _numberOfExpandingLineParts = 0;
+
+    for (var i = 0; i < _lineParts.length; i++)
+    {
+        var linePart = _lineParts[i];
+
+        linePart._minimumLayout.position = position;
+        position += linePart._minimumLayout.length;
+
+        if (linePart._expands)
+            _numberOfExpandingLineParts++;
+    }
 
     _minimumLength = position;
-  }  
 
-  /* Then, propagate the minimum layout to all segments.  */
-  [self internalUpdateSegmentsMinimumLayoutFromLineParts];
+    [self internalUpdateSegmentsMinimumLayoutFromLineParts];
 
-  /* Cache the number of expanding line parts.  */
-  _numberOfExpandingLineParts = 0;
-
-  {
-    var i, count = [_lineParts count];
-
-    for (i = 0; i < count; i++)
-      {
-	var linePart = [_lineParts objectAtIndex: i];
-	
-	if (linePart._expands)
-	  {
-	    _numberOfExpandingLineParts++;
-	  }
-      }
-  }
-  
-  /* TODO - really check if something changed or not and return NO if
-   * not.  */
-  return YES;
+    return YES;
 }
 
-
-- (BOOL) internalUpdateLayout
+- (BOOL)internalUpdateLayout
 {
-  var enlargeBy;
+    var enlargeBy = 0;
 
-  if (_length < _minimumLength)
-    {
-      /* We are being constrained below our minimum size ... adopt the
-       * minimum layout for views.  */
-      enlargeBy = 0;
-    }
-  else
-    {
-      if (_numberOfExpandingLineParts == 0)
-	{
-	  /* OK - we have no line parts that want to expand.  We just
-	   * do nothing.  The views will be displayed in their minimum
-	   * layout, and the rest of the space will be empty.  */
-	  enlargeBy = 0;
-	}
-      else
-	{
-	  enlargeBy = (_length - _minimumLength) / _numberOfExpandingLineParts;
-	}
-    }
+    if (_length >= _minimumLength && _numberOfExpandingLineParts > 0)
+        enlargeBy = (_length - _minimumLength) / _numberOfExpandingLineParts;
 
-  {
-    var i, numberOfLineParts = [_lineParts count];
     var positionDrift = 0;
-    
-    for (i = 0; i < numberOfLineParts; i++)
-      {
-	var linePart = [_lineParts objectAtIndex: i];
-	
-	(linePart._layout).position = (linePart._minimumLayout).position + positionDrift;
 
-	if (linePart._expands)
-	  {
-	    (linePart._layout).length = (linePart._minimumLayout).length + enlargeBy;
-	    positionDrift += enlargeBy;
-	  }
-	else
-	  {
-	    (linePart._layout).length = (linePart._minimumLayout).length;	  
-	  }
-      }
-  }
+    for (var i = 0; i < _lineParts.length; i++)
+    {
+        var linePart = _lineParts[i];
 
-  [self internalUpdateSegmentsLayoutFromLineParts];
+        linePart._layout = GSMakeSegmentLayout(linePart._minimumLayout.position + positionDrift,
+                                               linePart._minimumLayout.length);
 
-  /* TODO - only return YES if something changed in the layout ! */
-  /* Idea - the superclass could check ?  */
-  return YES;
+        if (linePart._expands)
+        {
+            linePart._layout.length += enlargeBy;
+            positionDrift += enlargeBy;
+        }
+    }
+
+    [self internalUpdateSegmentsLayoutFromLineParts];
+
+    return YES;
 }
 
 @end
-
