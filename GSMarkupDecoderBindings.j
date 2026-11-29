@@ -112,7 +112,8 @@ var GSBindingOptionAttributes = { "continuousBinding": YES, "viewBasedBindings":
             [platformObject bind:@"segments" toObject:controller withKeyPath:@"arrangedObjects." + itemsFace options:@{ @"valueFace": valueFace }];
     }
     else if ([platformObject isKindOfClass:[GSComboBoxTagValue class]])
-        [platformObject bind:CPContentBinding toObject:controller withKeyPath:@"arrangedObjects." + itemsFace options:@{ @"valueFace": valueFace }];
+        [platformObject bind:CPContentBinding toObject:controller withKeyPath:@"arrangedObjects." + itemsFace
+                     options:valueFace ? @{ @"valueFace": valueFace } : nil];
     else if ([platformObject isKindOfClass:[CPComboBox class]])
         [platformObject bind:CPContentValuesBinding toObject:controller withKeyPath:@"arrangedObjects." + itemsFace options:nil];
     else
