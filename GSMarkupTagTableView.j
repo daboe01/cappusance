@@ -1,102 +1,134 @@
 /* -*-objc-*-
-
+   GSMarkupTagTableView.j - <tableView>
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
-   Date: January 2003
    Author of Cappuccino port: Daniel Boehringer (2012)
 
-   This file is part of GNUstep Renaissance
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
+*/
 
-   This library is free software; you can redistribute it and/or
-   modify it under the terms of the GNU Library General Public
-   License as published by the Free Software Foundation; either
-   version 2 of the License, or (at your option) any later version.
-   
-   This library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
-
-   You should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
-*/ 
+/*
+ * <scrollView>
+ *   <tableView valueBinding="#CPOwner.controller" zebra="yes" autosaveName="..."
+ *              doubleAction="open:" target="#CPOwner" delegate="#CPOwner"
+ *              allowsMultipleSelection="no" allowsEmptySelection="yes"
+ *              rowHeight="22" intercellSpacing="3 2" gridStyleMask="vertical|horizontal"
+ *              gridColor="lightGray" selectionHighlightStyle="regular|sourceList|none"
+ *              columnAutoresizingStyle="none|uniform|lastColumnOnly|firstColumnOnly|sequential|reverseSequential"
+ *              headerHidden="no">
+ *       <tableColumn identifier="name" title="Name"/>
+ *   </tableView>
+ * </scrollView>
+ */
 
 @import <AppKit/CPTableView.j>
 @import "GSMarkupTagControl.j"
+@import "GSMarkupTagTableColumn.j"
+@import "GSMarkupTagFoundation.j"
 
-
-@implementation FSTableView: CPTableView
-
-- (void)_commitDataViewObjectValue:(id)sender
-{	[self _commitDataViewObjectValue:sender forColumn:_editingColumn andRow:_editingRow];
+@implementation FSTableView : CPTableView
+{
+    CPProgressIndicator _spinner;
+    CPView              _currentFirstResponder;
 }
 
--(void) _startAnimation:sender
-{	if(!self._spinner)
-	{	var progres=[CPProgressIndicator new];
-		[progres setStyle:CPProgressIndicatorSpinningStyle];
-		[progres setIndeterminate:YES];
-		var frame=[_superview frame];
-		frame.origin.x=frame.size.width/2-32;
-		frame.origin.y=frame.size.height/2;
-		frame.size.width=64;
-		frame.size.height=64;
-		[progres setFrame: frame];
-		[self addSubview: progres];
-		self._spinner=progres;
-		[progres startAnimation:self];
-	}
-}
--(void) _stopAnimation:sender
-{	var progres=self._spinner;
-	if(progres)
-	{	[progres stopAnimation:self];
-		[progres removeFromSuperview];
-		self._spinner=nil;
-	}
+- (void)_commitDataViewObjectValue:(id)aSender
+{
+    [self _commitDataViewObjectValue:aSender forColumn:self._editingColumn andRow:self._editingRow];
 }
 
--(void) sizeToFit
+/* Spinner shown while the bound controller loads its content.  */
+- (void)_startAnimation:(id)aSender
+{
+    if (_spinner)
+        return;
+
+    var frame = [[self superview] frame],
+        spinner = [[CPProgressIndicator alloc] initWithFrame:CGRectMake(frame.size.width / 2 - 32, frame.size.height / 2, 64, 64)];
+
+    [spinner setStyle:CPProgressIndicatorSpinningStyle];
+    [spinner setIndeterminate:YES];
+    [self addSubview:spinner];
+    [spinner startAnimation:self];
+
+    _spinner = spinner;
+}
+
+- (void)_stopAnimation:(id)aSender
+{
+    if (!_spinner)
+        return;
+
+    [_spinner stopAnimation:self];
+    [_spinner removeFromSuperview];
+    _spinner = nil;
+}
+
+/* Columns keep the widths from the markup.  */
+- (void)sizeToFit
 {
 }
 
--(void) undo:sender
+- (id)_contentController
 {
-   var binder=[CPBinder getBinding:"content" forObject:self];
-   var ac=[binder._info objectForKey:CPObservedObjectKey]
-   [ac undo];
+    var binding = [CPBinder getBinding:@"content" forObject:self] || [CPBinder getBinding:@"value" forObject:[[self tableColumns] firstObject]];
+    return binding ? [binding._info objectForKey:CPObservedObjectKey] : nil;
 }
 
--(void) redo:sender
+- (void)undo:(id)aSender
 {
-   var binder=[CPBinder getBinding:"content" forObject:self];
-   var ac=[binder._info objectForKey:CPObservedObjectKey]
-   [ac redo];
+    var controller = [self _contentController];
+
+    if ([controller respondsToSelector:@selector(undo)])
+        [controller undo];
 }
 
--(unsigned) findColumnWithTitle:(CPString) aTitle
-{   var l=[_tableColumns count];
-    for(var i=0;i<l;i++)
-    {   if(_tableColumns[i]._identifier === aTitle)
+- (void)redo:(id)aSender
+{
+    var controller = [self _contentController];
+
+    if ([controller respondsToSelector:@selector(redo)])
+        [controller redo];
+}
+
+/*! Index of the column with the given identifier, or -1.  */
+- (int)findColumnWithTitle:(CPString)anIdentifier
+{
+    var columns = [self tableColumns];
+
+    for (var i = 0; i < columns.length; i++)
+        if ([columns[i] identifier] === anIdentifier)
             return i;
-    }
+
     return -1;
 }
+
+/* Tab moves the editor to the next editable column of the selected row.  */
 - (BOOL)performKeyEquivalent:(CPEvent)anEvent
 {
-    var character = [anEvent charactersIgnoringModifiers],
-        modifierFlags = [anEvent modifierFlags];
-
-    if ( [anEvent keyCode] == CPTabKeyCode && self._currentFirstResponder)
+    if ([anEvent keyCode] === CPTabKeyCode && _currentFirstResponder)
     {
-        var selectedColumn=[self columnForView:self._currentFirstResponder] + 1;
-        if (selectedColumn > 0 && selectedColumn < [self numberOfColumns] && [[_tableColumns objectAtIndex:selectedColumn] isEditable] && (!_delegate || [_delegate tableView:self shouldEditTableColumn:selectedColumn row:[self selectedRow]]))
-        {   [self editColumn:selectedColumn row:[self selectedRow] withEvent:anEvent select:YES]
+        var column = [self columnForView:_currentFirstResponder] + 1,
+            row = [self selectedRow],
+            delegate = [self delegate];
+
+        _currentFirstResponder = nil;
+
+        if (column > 0 && column < [self numberOfColumns] && row >= 0)
+        {
+            var tableColumn = [[self tableColumns] objectAtIndex:column],
+                allowed = [tableColumn isEditable];
+
+            if (allowed && delegate && [delegate respondsToSelector:@selector(tableView:shouldEditTableColumn:row:)])
+                allowed = [delegate tableView:self shouldEditTableColumn:tableColumn row:row];
+
+            if (allowed)
+                [self editColumn:column row:row withEvent:anEvent select:YES];
         }
+
         return YES;
     }
+
     return [super performKeyEquivalent:anEvent];
 }
 
@@ -104,249 +136,118 @@
 {
     [super _init];
 
-    var handlekeydown=function(e){
-        if (e.keyCode == 9)
-        {
-            self._currentFirstResponder=[_window firstResponder];
-           [_window makeFirstResponder:self];
-        }
-    }
+    var element = self._DOMElement;
 
-    self._DOMElement.addEventListener('keydown',handlekeydown,NO);
-}
+    if (!element)
+        return;
 
-@end
-
-@implementation GSMarkupTagTableView: GSMarkupTagControl
-
-
-+ (CPString) tagName
-{
-  return @"tableView";
-}
-
-+ (Class) platformObjectClass
-{
-  return [FSTableView class];
-}
-
-- (id) initPlatformObject: (id)platformObject
-{
-  platformObject = [super initPlatformObject: platformObject];
-
-  /* dataSource and delegate are outlets.  */
-
-  /* doubleAction */
-  {
-    var doubleAction = [_attributes objectForKey: @"doubleAction"];
-  
-    if (doubleAction != nil)
-      {
-	[platformObject 
-			setDoubleAction: CPSelectorFromString (doubleAction)];
-      }
-  }  
-
-  /* allowsColumnReordering */
-  {
-    var value = [self boolValueForAttribute: @"allowsColumnReordering"];
-
-    if (value == 1)
-      {
-	[platformObject setAllowsColumnReordering: YES];
-      }
-    else if (value == 0)
-      {
-	[platformObject setAllowsColumnReordering: NO];
-      }
-  }
-
-  /* hide selection */
-  {
-    var value = [self boolValueForAttribute: @"hideSelection"];
-
-    if (value == 1)
-      {
-	[platformObject setSelectionHighlightStyle: CPTableViewSelectionHighlightStyleNone];
-      }
-  }
-
-
-  /* allowsColumnResizing */
-  {
-    var value = [self boolValueForAttribute: @"allowsColumnResizing"];
-
-    if (value == 1)
-      {
-	[platformObject setAllowsColumnResizing: YES];
-      }
-    else if (value == 0)
-      {
-	[platformObject setAllowsColumnResizing: NO];
-      }
-  }
-
-  /* allowsMultipleSelection */
-  {
-    var value = [self boolValueForAttribute: @"allowsMultipleSelection"];
-
-    if (value == 1)
-      {
-	[platformObject setAllowsMultipleSelection: YES];
-      }
-    else if (value == 0)
-      {
-	[platformObject setAllowsMultipleSelection: NO];
-      }
-  }
-
-  /* allowsEmptySelection */
-  {
-    var value = [self boolValueForAttribute: @"allowsEmptySelection"];
-
-    if (value == 1)
-      {
-	[platformObject setAllowsEmptySelection: YES];
-      }
-    else if (value == 0)
-      {
-	[platformObject setAllowsEmptySelection: NO];
-      }
-  }
-  {
-    var value = [self boolValueForAttribute: @"usesAlternatingRowBackgroundColors"] || [self boolValueForAttribute: @"zebra"];
-
-    if (value == 1)
-      {
-	[platformObject setUsesAlternatingRowBackgroundColors:YES];
-      }
-  }
-
-  /* allowsColumnSelection */
-  {
-    var value = [self boolValueForAttribute: @"allowsColumnSelection"];
-
-    if (value == 1)
-      {
-	[platformObject setAllowsColumnSelection: YES];
-      }
-    else if (value == 0)
-      {
-	[platformObject setAllowsColumnSelection: NO];
-      }
-  }
-
-  /* backgroundColor */
-  {
-    var c = [self colorValueForAttribute: @"backgroundColor"];
-    if (c != nil)
-      {
-	[platformObject setBackgroundColor: c];
-      }
-  }
-
-  /* drawsGrid */
-  {
-    var value = [self boolValueForAttribute: @"drawsGrid"];
-
-    if (value == 1)
-      {
-	[platformObject setDrawsGrid: YES];
-      }
-    else if (value == 0)
-      {
-	[platformObject setDrawsGrid: NO];
-      }
-  }
-
-  /* gridColor */
-  {
-    var c = [self colorValueForAttribute: @"gridColor"];
-    if (c != nil)
-      {
-	[platformObject setGridColor: c];
-      }
-  }
-
-    /* rowHeight */
+    element.addEventListener("keydown", function(anEvent)
     {
-        var value = [self intValueForAttribute: @"rowHeight"];
-
-        if (value)
+        if (anEvent.keyCode === 9)
         {
-            [platformObject setRowHeight:value];
+            var window = [self window];
+
+            self._currentFirstResponder = [window firstResponder];
+            [window makeFirstResponder:self];
         }
+    }, NO);
+}
+
+@end
+
+
+@implementation GSMarkupTagTableView : GSMarkupTagControl
+
++ (CPString)tagName
+{
+    return @"tableView";
+}
+
++ (Class)platformObjectClass
+{
+    return [FSTableView class];
+}
+
++ (CPArray)attributeSpecs
+{
+    var gridMasks = {
+        "none": GSConstant("CPTableViewGridNone"),
+        "vertical": GSConstant("CPTableViewSolidVerticalGridLineMask"),
+        "horizontal": GSConstant("CPTableViewSolidHorizontalGridLineMask"),
+        "dashedHorizontal": GSConstant("CPTableViewDashedHorizontalGridLineMask")
+    };
+
+    return [super attributeSpecs].concat([
+        GSAttr(@"doubleAction",                         GSMarkupSelectorAttribute,  @selector(setDoubleAction:)),
+        GSAttr(@"allowsColumnReordering",               GSMarkupBoolAttribute,      @selector(setAllowsColumnReordering:)),
+        GSAttr(@"allowsColumnResizing",                 GSMarkupBoolAttribute,      @selector(setAllowsColumnResizing:)),
+        GSAttr(@"allowsMultipleSelection",              GSMarkupBoolAttribute,      @selector(setAllowsMultipleSelection:)),
+        GSAttr(@"allowsEmptySelection",                 GSMarkupBoolAttribute,      @selector(setAllowsEmptySelection:)),
+        GSAttr(@"allowsColumnSelection",                GSMarkupBoolAttribute,      @selector(setAllowsColumnSelection:)),
+        GSAttr(@"usesAlternatingRowBackgroundColors",   GSMarkupBoolAttribute,      @selector(setUsesAlternatingRowBackgroundColors:)),
+        GSAttr(@"zebra",                                GSMarkupBoolAttribute,      @selector(setUsesAlternatingRowBackgroundColors:)),
+        GSAttr(@"gridColor",                            GSMarkupColorAttribute,     @selector(setGridColor:)),
+        GSAttr(@"gridStyleMask",                        GSMarkupMaskAttribute,      @selector(setGridStyleMask:), gridMasks),
+        GSAttr(@"drawsGrid",                            GSMarkupBoolAttribute,      function(aTableView, aFlag)
+        {
+            GSPerformIfResponds(aTableView, @selector(setGridStyleMask:), aFlag ? (gridMasks.vertical | gridMasks.horizontal) : gridMasks.none);
+        }),
+        GSAttr(@"rowHeight",                            GSMarkupFloatAttribute,     @selector(setRowHeight:)),
+        GSAttr(@"intercellSpacing",                     GSMarkupSizeAttribute,      @selector(setIntercellSpacing:)),
+        GSAttr(@"selectionHighlightStyle",              GSMarkupEnumAttribute,      @selector(setSelectionHighlightStyle:), {
+            "regular": GSConstant("CPTableViewSelectionHighlightStyleRegular"),
+            "sourceList": GSConstant("CPTableViewSelectionHighlightStyleSourceList"),
+            "none": GSConstant("CPTableViewSelectionHighlightStyleNone") }),
+        GSAttr(@"hideSelection",                        GSMarkupBoolAttribute,      function(aTableView, aFlag)
+        {
+            if (aFlag)
+                [aTableView setSelectionHighlightStyle:CPTableViewSelectionHighlightStyleNone];
+        }),
+        GSAttr(@"columnAutoresizingStyle",              GSMarkupEnumAttribute,      @selector(setColumnAutoresizingStyle:), {
+            "none": GSConstant("CPTableViewNoColumnAutoresizing"),
+            "uniform": GSConstant("CPTableViewUniformColumnAutoresizingStyle"),
+            "sequential": GSConstant("CPTableViewSequentialColumnAutoresizingStyle"),
+            "reverseSequential": GSConstant("CPTableViewReverseSequentialColumnAutoresizingStyle"),
+            "lastColumnOnly": GSConstant("CPTableViewLastColumnOnlyAutoresizingStyle"),
+            "firstColumnOnly": GSConstant("CPTableViewFirstColumnOnlyAutoresizingStyle") }),
+        GSAttr(@"headerHidden",                         GSMarkupBoolAttribute,      function(aTableView, aFlag)
+        {
+            if (aFlag)
+            {
+                [aTableView setHeaderView:nil];
+                [aTableView setCornerView:nil];
+            }
+        }),
+        GSAttr(@"verticalMotionCanBeginDrag",           GSMarkupBoolAttribute,      @selector(setVerticalMotionCanBeginDrag:))
+    ]);
+}
+
+- (id)initPlatformObject:(id)aPlatformObject
+{
+    aPlatformObject = [super initPlatformObject:aPlatformObject];
+
+    var columns = [self tagContent];
+
+    for (var i = 0; i < columns.length; i++)
+        if ([columns[i] isKindOfClass:[GSMarkupTagTableColumn class]])
+            [aPlatformObject addTableColumn:[columns[i] platformObject]];
+
+    return aPlatformObject;
+}
+
+/* The generic view sizing causes layout problems for tables, so it is skipped.  */
+- (id)postInitPlatformObject:(id)aPlatformObject
+{
+    var autosaveName = [_attributes objectForKey:@"autosaveName"];
+
+    /* After all columns exist: reads the saved column order and widths.  */
+    if (autosaveName)
+    {
+        [aPlatformObject setAutosaveName:autosaveName];
+        [aPlatformObject setAutosaveTableColumns:YES];
     }
 
-  /* Now the contents.  An array of tableColumn objects.  */
-  {
-    var i, numberOfColumns;
-    numberOfColumns = [_content count];
-    for (i = 0; i < numberOfColumns; i++)
-      {
-	var column = [_content objectAtIndex: i];
-	
-	if (column != nil 
-	    && [column isKindOfClass: [GSMarkupTagTableColumn class]])
-	  {
-	    [platformObject addTableColumn: 
-			      [column platformObject]];
-	  }
-      }
-  }
-
-  return platformObject;
+    return aPlatformObject;
 }
 
-- (id) postInitPlatformObject: (id)platformObject
-{
-// causes some weired sizing issues in capp...
-  // platformObject = [super postInitPlatformObject: platformObject];
-
-  /* Adjust columns/table to fit.  */
-  [platformObject sizeToFit];  
-
-  /* autosaveName */
-  {
-    var autosaveName = [_attributes objectForKey: @"autosaveName"];
-    if (autosaveName != nil)
-      {
-	/* Please note that setting the autosaveName should also read
-	 * the saved columns' ordering and width (and the table's
-	 * one!).  This is why we do this after all columns have been
-	 * loaded, and after we've called sizeToFit.  */
-	[platformObject setAutosaveName: autosaveName];
-
-	/* If an autosaveName is set, automatically turn on using it!  */
-	[platformObject setAutosaveTableColumns: YES];
-      }
-  }  
-
-  return platformObject;
-}
-
-@end
-
-@implementation CPObject(FSSortDescriptorAddition)
-- (CPComparisonResult)compareNumericallyTo: rhsObject 
-{	if (parseInt(self) < parseInt(rhsObject)) return CPOrderedAscending;
-	if (parseInt(self) > parseInt(rhsObject)) return CPOrderedDescending;
-	return CPOrderedSame;
-}
-@end
-
-@implementation GSMarkupTagSortDescriptor : GSMarkupTagObject
-+ (CPString) tagName
-{	return @"sortDescriptor";
-}
-
-+ (Class) platformObjectClass
-{	return nil;
-}
-
-- (id) initPlatformObject: (id)platformObject
-{	platformObject=[CPSortDescriptor sortDescriptorWithKey: [self stringValueForAttribute:"key"] ascending: [self boolValueForAttribute:"ascending"]!=0 ];
-	if([self boolValueForAttribute:"numeric"]==1) platformObject._selector= @selector(compareNumericallyTo:);
-	return platformObject;
-}
 @end

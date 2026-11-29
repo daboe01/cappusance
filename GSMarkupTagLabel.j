@@ -1,31 +1,25 @@
 /* -*-objc-*-
-   GSMarkupTagTextLabel.m
-
-   Copyright (C) 2002 Free Software Foundation, Inc.
+   GSMarkupTagLabel.j - <label>
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
-   Date: March 2002
+   Author of Cappuccino port: Daniel Boehringer (2012)
 
-   This file is part of GNUstep Renaissance
-
-   This library is free software; you can redistribute it and/or
-   modify it under the terms of the GNU Library General Public
-   License as published by the Free Software Foundation; either
-   version 2 of the License, or (at your option) any later version.
-   
-   This library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
-
-   You should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
 */
-@import "GSMarkupTagView.j"
 
+/*
+ * <label font="bold" size="15" textColor="#333" backgroundColor="#F5F7F8"
+ *        margin="6" wordWrap="yes" selectable="no" textAlignment="center">
+ *     Text
+ * </label>
+ *
+ * The text comes from stringValue, title, or the tag content.  margin
+ * becomes the content inset and the border used by enclosing boxes.
+ */
 
+@import "GSMarkupTagControl.j"
+
+/* A non-editable text field that never takes the keyboard focus.  */
 @implementation FSLabel : CPTextField
 
 - (BOOL)acceptsFirstResponder
@@ -33,13 +27,13 @@
     return NO;
 }
 
-// Labels in vertikalen Boxen standardmäßig linksbündig ausrichten
+/* Left aligned in vertical boxes ...  */
 - (GSAutoLayoutAlignment)autolayoutDefaultHorizontalAlignment
 {
     return GSAutoLayoutAlignMin;
 }
 
-// Labels in horizontalen Boxen standardmäßig vertikal zentrieren
+/* ... vertically centred in horizontal ones.  */
 - (GSAutoLayoutAlignment)autolayoutDefaultVerticalAlignment
 {
     return GSAutoLayoutAlignCenter;
@@ -62,233 +56,88 @@
 
 + (CPArray)localizableAttributes
 {
-    return [CPArray arrayWithObjects:@"stringValue", @"title", nil];
+    return [@"stringValue", @"title", @"toolTip"];
 }
 
-- (id)initPlatformObject:(id)platformObject
++ (CPArray)attributeSpecs
 {
-    platformObject = [super initPlatformObject:platformObject];
+    GSControlValueTables();
 
-    [platformObject setEditable:NO];
-    [platformObject setBezeled:NO];
-    [platformObject setBordered:NO];
-
-    /* -----------------------------------------------------------
-     * 1. MARGIN / BORDER AN DIE AUTOLAYOUT-CONTAINER ÜBERGEBEN
-     * ----------------------------------------------------------- */
-    var marginStr = [_attributes objectForKey:@"margin"] || [_attributes objectForKey:@"border"];
-    if (marginStr)
-    {
-        var marginVal = parseFloat(marginStr);
-        if (!isNaN(marginVal))
-        {
-            // Mappt 'margin' auf border/hborder/vborder, damit HBox und VBox das Padding berechnen
-            if (![_attributes objectForKey:@"border"])
-                [_attributes setObject:marginStr forKey:@"border"];
-            if (![_attributes objectForKey:@"hborder"])
-                [_attributes setObject:marginStr forKey:@"hborder"];
-            if (![_attributes objectForKey:@"vborder"])
-                [_attributes setObject:marginStr forKey:@"vborder"];
-
-            [platformObject setValue:CGInsetMake(marginVal, marginVal, marginVal, marginVal) forThemeAttribute:@"content-inset"];
-        }
-    }
-
-    /* -----------------------------------------------------------
-     * 2. TEXT AUFLÖSEN (stringValue -> title -> Tag-Content)
-     * ----------------------------------------------------------- */
-    var labelText = [self localizedStringValueForAttribute:@"stringValue"];
-    if (labelText == nil || [labelText length] === 0)
-    {
-        labelText = [self localizedStringValueForAttribute:@"title"];
-    }
-    if ((labelText == nil || [labelText length] === 0) && [_content count] > 0)
-    {
-        var s = [_content objectAtIndex:0];
-        if (s != nil && [s isKindOfClass:[CPString class]])
-        {
-            labelText = s;
-        }
-    }
-
-    if (labelText != nil)
-    {
-        [platformObject setStringValue:labelText];
-    }
-
-    /* -----------------------------------------------------------
-     * 3. FONT & FONTSIZE (z.B. font="bold" size="15")
-     * ----------------------------------------------------------- */
-    var fontSize = 12.0;
-    var sizeAttr = [_attributes objectForKey:@"size"];
-    if (sizeAttr)
-    {
-        var parsedSize = parseFloat(sizeAttr);
-        if (!isNaN(parsedSize))
-            fontSize = parsedSize;
-    }
-
-    var fontAttr = [_attributes objectForKey:@"font"];
-    var resolvedFont = nil;
-
-    if (fontAttr)
-    {
-        if ([fontAttr isEqualToString:@"bold"] || [fontAttr isEqualToString:@"boldSystemFont"])
-        {
-            resolvedFont = [CPFont boldSystemFontOfSize:fontSize];
-        }
-        else
-        {
-            resolvedFont = [CPFont fontWithName:fontAttr size:fontSize] || [CPFont systemFontOfSize:fontSize];
-        }
-    }
-    else if (sizeAttr)
-    {
-        resolvedFont = [CPFont systemFontOfSize:fontSize];
-    }
-
-    if (resolvedFont)
-    {
-        [platformObject setFont:resolvedFont];
-    }
-
-    /* -----------------------------------------------------------
-     * 4. TEXTFARBE & HINTERGRUNDFARBE (inkl. '#'-Hex-Codes)
-     * ----------------------------------------------------------- */
-    var colorStr = [_attributes objectForKey:@"textColor"] || [_attributes objectForKey:@"color"];
-    if (colorStr)
-    {
-        var resolvedColor = [self parseColorString:colorStr];
-        if (resolvedColor)
-            [platformObject setTextColor:resolvedColor];
-    }
-
-    var bgStr = [_attributes objectForKey:@"backgroundColor"] || [_attributes objectForKey:@"bgColor"];
-    if (bgStr)
-    {
-        var resolvedBg = [self parseColorString:bgStr];
-        if (resolvedBg)
-        {
-            [platformObject setBackgroundColor:resolvedBg];
-            [platformObject setDrawsBackground:YES];
-        }
-    }
-    else
-    {
-        [platformObject setDrawsBackground:NO];
-    }
-
-    /* -----------------------------------------------------------
-     * 5. WRAPPING & AUSRICHTUNG
-     * ----------------------------------------------------------- */
-    var wordWrap = [self boolValueForAttribute:@"wordWrap"];
-    [platformObject setLineBreakMode:(wordWrap == 1) ? CPLineBreakByWordWrapping : CPLineBreakByClipping];
-
-    var selectable = [self boolValueForAttribute:@"selectable"];
-    [platformObject setSelectable:(selectable == 0) ? NO : YES];
-
-    var align = [_attributes objectForKey:@"textAlignment"] || [_attributes objectForKey:@"align"];
-    if (align)
-    {
-        if ([align isEqualToString:@"center"])
-            [platformObject setAlignment:CPCenterTextAlignment];
-        else if ([align isEqualToString:@"right"])
-            [platformObject setAlignment:CPRightTextAlignment];
-        else if ([align isEqualToString:@"left"])
-            [platformObject setAlignment:CPLeftTextAlignment];
-    }
-
-    return platformObject;
+    return [super attributeSpecs].concat([
+        GSAttr(@"align",            GSMarkupEnumAttribute,  @selector(setAlignment:),       GSTextAlignmentValues),
+        GSAttr(@"textAlignment",    GSMarkupEnumAttribute,  @selector(setAlignment:),       GSTextAlignmentValues),
+        GSAttr(@"lineBreakMode",    GSMarkupEnumAttribute,  @selector(setLineBreakMode:),   GSLineBreakModeValues),
+        GSAttr(@"controlSize",      GSMarkupEnumAttribute,  @selector(setControlSize:),     GSControlSizeValues)
+    ]);
 }
 
-- (id)postInitPlatformObject:(id)platformObject
+- (id)initPlatformObject:(id)aPlatformObject
 {
-    platformObject = [super postInitPlatformObject:platformObject];
+    aPlatformObject = [super initPlatformObject:aPlatformObject];
 
-    // Garantiert, dass sich die Box exakt an die Schriftgröße und den Text anpasst
-    [platformObject sizeToFit];
+    [aPlatformObject setEditable:NO];
+    [aPlatformObject setBezeled:NO];
+    [aPlatformObject setBordered:NO];
 
-    return platformObject;
+    /* margin: content inset, and border for the enclosing box.  */
+    var margin = [_attributes objectForKey:@"margin"] || [_attributes objectForKey:@"border"],
+        marginValue = parseFloat(margin);
+
+    if (!isNaN(marginValue))
+    {
+        [self setDefaultValue:margin forAttribute:@"border"];
+        [self setDefaultValue:margin forAttribute:@"hborder"];
+        [self setDefaultValue:margin forAttribute:@"vborder"];
+        [aPlatformObject setValue:CGInsetMake(marginValue, marginValue, marginValue, marginValue) forThemeAttribute:@"content-inset"];
+    }
+
+    /* Text: stringValue, title or content.  */
+    var text = [self localizedStringValueForAttribute:@"stringValue"];
+
+    if (!text || ![text length])
+        text = [self localizedStringValueForAttribute:@"title"];
+
+    if ((!text || ![text length]) && [self textContent])
+        text = [self localizedString:[self textContent]];
+
+    if (text)
+        [aPlatformObject setStringValue:text];
+
+    var font = [self fontValueForAttribute:@"font"];
+
+    if (font)
+        [aPlatformObject setFont:font];
+
+    var textColor = [self colorValueForAttribute:[_attributes objectForKey:@"textColor"] ? @"textColor" : @"color"];
+
+    if (textColor)
+        [aPlatformObject setTextColor:textColor];
+
+    var background = [self colorValueForAttribute:[_attributes objectForKey:@"backgroundColor"] ? @"backgroundColor" : @"bgColor"];
+
+    [aPlatformObject setDrawsBackground:!!background];
+
+    if (background)
+        [aPlatformObject setBackgroundColor:background];
+
+    [aPlatformObject setLineBreakMode:([self boolValueForAttribute:@"wordWrap"] === 1) ? CPLineBreakByWordWrapping : CPLineBreakByClipping];
+    [aPlatformObject setSelectable:[self boolValueForAttribute:@"selectable"] !== 0];
+
+    return aPlatformObject;
 }
 
+- (id)postInitPlatformObject:(id)aPlatformObject
+{
+    /* Fit the text and font before the generic sizing.  */
+    [aPlatformObject sizeToFit];
+
+    return [super postInitPlatformObject:aPlatformObject];
+}
+
+/*! Legacy helper, kept for subclasses.  */
 - (CPColor)parseColorString:(CPString)aColorString
 {
-    if (!aColorString || [aColorString length] === 0)
-        return nil;
-
-    var clean = aColorString;
-    if ([clean hasPrefix:@"#"])
-        clean = [clean substringFromIndex:1];
-
-    // A. Benannte Farben (z. B. "white", "black", "red", "gray")
-    var selName = clean + "Color";
-    var sel = CPSelectorFromString(selName);
-    if (sel && [CPColor respondsToSelector:sel])
-        return [CPColor performSelector:sel];
-
-    // B. 3-stellige Hex-Codes (z. B. "FFF" oder "333")
-    if (clean.length === 3)
-    {
-        var r = clean.charAt(0), g = clean.charAt(1), b = clean.charAt(2);
-        clean = r + r + g + g + b + b;
-    }
-
-    // C. 6- oder 8-stellige Hex-Codes (z. B. "F5F7F8" oder "333333")
-    if (clean.length === 6 || clean.length === 8)
-    {
-        var r = parseInt(clean.substring(0, 2), 16) / 255.0;
-        var g = parseInt(clean.substring(2, 4), 16) / 255.0;
-        var b = parseInt(clean.substring(4, 6), 16) / 255.0;
-        var a = (clean.length === 8) ? (parseInt(clean.substring(6, 8), 16) / 255.0) : 1.0;
-
-        if (!isNaN(r) && !isNaN(g) && !isNaN(b))
-            return [CPColor colorWithCalibratedRed:r green:g blue:b alpha:a];
-    }
-
-    return nil;
-}
-
-@end
-
-
-// --------------------------------------------------------------------------------
-// KATEGORIE-PATCH: Ermöglicht '#'-Farbcodes auch für <hbox backgroundColor="#F5F7F8">
-// --------------------------------------------------------------------------------
-
-@implementation GSMarkupTagObject (HexColorSupportPatch)
-
-- (CPColor)colorValueForAttribute:(CPString)attribute
-{
-    var value = [_attributes objectForKey:attribute];
-    if (value == nil)
-        return nil;
-
-    var clean = value;
-    if ([clean hasPrefix:@"#"])
-        clean = [clean substringFromIndex:1];
-
-    var sel = CPSelectorFromString(clean + "Color");
-    if (sel && [CPColor respondsToSelector:sel])
-        return [CPColor performSelector:sel];
-
-    if (clean.length === 3)
-    {
-        var r = clean.charAt(0), g = clean.charAt(1), b = clean.charAt(2);
-        clean = r + r + g + g + b + b;
-    }
-
-    if (clean.length === 6 || clean.length === 8)
-    {
-        var r = parseInt(clean.substring(0, 2), 16) / 255.0;
-        var g = parseInt(clean.substring(2, 4), 16) / 255.0;
-        var b = parseInt(clean.substring(4, 6), 16) / 255.0;
-        var a = (clean.length === 8) ? (parseInt(clean.substring(6, 8), 16) / 255.0) : 1.0;
-
-        if (!isNaN(r) && !isNaN(g) && !isNaN(b))
-            return [CPColor colorWithCalibratedRed:r green:g blue:b alpha:a];
-    }
-
-    return nil;
+    return GSColorFromString(aColorString);
 }
 
 @end

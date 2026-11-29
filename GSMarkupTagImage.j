@@ -1,218 +1,101 @@
 /* -*-objc-*-
-   GSMarkupTagImage.m
-
-   Copyright (C) 2003 Free Software Foundation, Inc.
+   GSMarkupTagImage.j - <image>
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
-   Date: January 2003
+   Author of Cappuccino port: Daniel Boehringer (2012)
 
-   var file is part of GNUstep Renaissance
-
-   This library is free software; you can redistribute it and/or
-   var it under the terms of the GNU Library General Public
-   License as published by the Free Software Foundation; either
-   version 2 of the License, or (at your option) any later version.
-   
-   var library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
-
-   var should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
 */
+
+/*
+ * <image name="logo" />                     named image
+ * <image ressource="images/logo.png" />     file in the resources (also "resource", "src")
+ * <image image="icon:home:32" />            any image reference (see -imageValueForAttribute:)
+ *
+ * scaling="none|proportionally|toFit|upOrDown", imageAlignment="center|top|
+ * topLeft|topRight|left|bottom|bottomLeft|bottomRight|right", editable,
+ * hasShadow.  Default size 100x100.
+ */
 
 @import <AppKit/CPImageView.j>
 @import "GSMarkupTagControl.j"
 
-@implementation CPImageViewProp:CPImageView
+/* Keeps the bounds in sync with the image so it can be scaled by the frame.  */
+@implementation CPImageViewProp : CPImageView
 
--(void) setObjectValue: someImg
-{	var size=[someImg size];
-	if(size) [self setBounds: CPMakeRect(0,0, size.width, size.height)];
-	[super setObjectValue:someImg];
+- (void)setObjectValue:(id)anImage
+{
+    var size = anImage ? [anImage size] : nil;
+
+    if (size && size.width > 0 && size.height > 0)
+        [self setBounds:CGRectMake(0, 0, size.width, size.height)];
+
+    [super setObjectValue:anImage];
 }
 
 @end
 
 
-@implementation GSMarkupTagImage: GSMarkupTagControl
-+ (CPString) tagName
+@implementation GSMarkupTagImage : GSMarkupTagControl
+
++ (CPString)tagName
 {
-  return @"image";
+    return @"image";
 }
 
-+ (Class) platformObjectClass
++ (Class)platformObjectClass
 {
-  return [CPImageViewProp class];
+    return [CPImageViewProp class];
 }
 
-- (id) initPlatformObject: (id)platformObject
++ (CPArray)attributeSpecs
 {
-  platformObject = [super initPlatformObject: platformObject];
+    var scaling = {
+            "none": GSConstant("CPImageScaleNone", "CPScaleNone"),
+            "proportionally": GSConstant("CPScaleProportionally", "CPImageScaleProportionallyDown"),
+            "down": GSConstant("CPImageScaleProportionallyDown", "CPScaleProportionally"),
+            "toFit": GSConstant("CPScaleToFit", "CPImageScaleAxesIndependently"),
+            "upOrDown": GSConstant("CPImageScaleProportionallyUpOrDown")
+        },
+        alignment = {
+            "center": CPImageAlignCenter, "top": CPImageAlignTop, "topLeft": CPImageAlignTopLeft,
+            "topRight": CPImageAlignTopRight, "left": CPImageAlignLeft, "bottom": CPImageAlignBottom,
+            "bottomLeft": CPImageAlignBottomLeft, "bottomRight": CPImageAlignBottomRight, "right": CPImageAlignRight
+        };
 
-  /* On GNUstep, it seems image views are by default editable.  Turn
-   * that off, we want uneditable images by default.
-   */
-  [platformObject setEditable: NO];	
+    return [super attributeSpecs].concat([
+        GSAttr(@"editable",         GSMarkupBoolAttribute,  @selector(setEditable:)),
+        GSAttr(@"hasShadow",        GSMarkupBoolAttribute,  @selector(setHasShadow:)),
+        GSAttr(@"scaling",          GSMarkupEnumAttribute,  @selector(setImageScaling:), scaling),
+        GSAttr(@"imageAlignment",   GSMarkupEnumAttribute,  @selector(setImageAlignment:), alignment),
+        GSAttr(@"alignment",        GSMarkupEnumAttribute,  @selector(setImageAlignment:), alignment),
+        GSAttr(@"image",            GSMarkupImageAttribute, @selector(setImage:))
+    ]);
+}
 
-  /* editable */
-  {
-    var editable = [self boolValueForAttribute: @"editable"];
-    
-    if (editable == 1)
-      {
-	[platformObject setEditable: YES];
-      }
-    else if (editable == 0)
-      {
-	[platformObject setEditable: NO];
-      }
-  }
+- (id)initPlatformObject:(id)aPlatformObject
+{
+    [self setDefaultValue:@"100" forAttribute:@"width"];
+    [self setDefaultValue:@"100" forAttribute:@"height"];
 
-  /* name */
-  {
-    var name = [_attributes objectForKey: @"name"];
+    aPlatformObject = [super initPlatformObject:aPlatformObject];
 
-    if (name != nil)
-      {
-	[platformObject setImage: [CPImage imageNamed: name]];
-      }
-  }
-  /* file */
-  {
-    var name = [_attributes objectForKey: @"ressource"];
+    /* Uneditable unless asked for.  */
+    [aPlatformObject setEditable:NO];
 
-    if (name != nil)
-      {
-	[platformObject setImage: [[CPImage alloc] initWithContentsOfFile: [CPString stringWithFormat:@"%@/%@", [[CPBundle mainBundle] resourcePath],name ]] ];
-      }
-  }
+    var name = [_attributes objectForKey:@"name"],
+        file = [_attributes objectForKey:@"ressource"] || [_attributes objectForKey:@"resource"] || [_attributes objectForKey:@"src"];
 
-  /* scaling */
-  {
-    var scaling = [_attributes objectForKey: @"scaling"];
-   
-    if (scaling != nil  &&  [scaling length] > 0)
-      {
-	
-	switch ([scaling characterAtIndex: 0])
-	  {
-	  case 'n':
-	    if ([scaling isEqualToString: @"none"])
-	      {
-		[platformObject setImageScaling: CPScaleNone];
-	      }
-	    break;
-	  case 'p':
-	    if ([scaling isEqualToString: @"proportionally"])
-	      {
-		[platformObject setImageScaling: CPScaleProportionally];
-	      }
-	    break;
-	  case 't':
-	    if ([scaling isEqualToString: @"toFit"])
-	      {
-		[platformObject setImageScaling: CPScaleToFit];
-	      }
-	    break;
-	  }
-      }
-  }
+    if (name)
+        [aPlatformObject setImage:[CPImage imageNamed:name]];
 
-  /* imageAlignment */
-  {
-    var alignment = [_attributes objectForKey: @"imageAlignment"];
-   
-    /* Backwards-compatible check introduced on 27 Feb 2008, will be
-     * removed on 27 Feb 2009.
-     */
-    if (alignment == nil)
-      {
-	/* Check for the old name "alignment"  */
-	alignment = [_attributes objectForKey: @"alignment"];
-
-	if (alignment != nil)
-	  {
-	    CPLog (@"The 'alignment' attribute has been renamed to 'imageAlignment'.  Please update your gsmarkup files");
-	  }
-      }
-
-    if (alignment != nil  &&  [alignment length] > 0)
-      {
-	
-	switch ([alignment characterAtIndex: 0])
-	  {
-	  case 'b':
-	    if ([alignment isEqualToString: @"bottom"])
-	      {
-		[platformObject setImageAlignment: CPImageAlignBottom];
-	      }
-	    else if ([alignment isEqualToString: @"bottomLeft"])
-	      {
-		[platformObject setImageAlignment: CPImageAlignBottomLeft];
-	      }
-	    else if ([alignment isEqualToString: @"bottomRight"])
-	      {
-		[platformObject setImageAlignment: CPImageAlignBottomRight];
-	      }
-	    break;
-
-	  case 'c':
-	    if ([alignment isEqualToString: @"center"])
-	      {
-		[platformObject setImageAlignment: CPImageAlignCenter];
-	      }
-	    break;
-
-	  case 'l':
-	    if ([alignment isEqualToString: @"left"])
-	      {
-		[platformObject setImageAlignment: CPImageAlignLeft];
-	      }
-	    break;
-
-	  case 'r':
-	    if ([alignment isEqualToString: @"right"])
-	      {
-		[platformObject setImageAlignment: CPImageAlignRight];
-	      }
-	    break;
-
-	  case 't':
-	    if ([alignment isEqualToString: @"top"])
-	      {
-		[platformObject setImageAlignment: CPImageAlignTop];
-	      }
-	    else if ([alignment isEqualToString: @"topLeft"])
-	      {
-		[platformObject setImageAlignment: CPImageAlignTopLeft];
-	      }
-	    else if ([alignment isEqualToString: @"topRight"])
-	      {
-		[platformObject setImageAlignment: CPImageAlignTopRight];
-	      }
-	    break;
-	  }
-      }
-  }
-
-  
-	var height;
-	height = [_attributes objectForKey: @"height"];
-	if (height == nil)
-	{
-		[_attributes setObject: @"100" forKey: @"height"];
-	}
-	var width;
-	width = [_attributes objectForKey: @"width"];
-	if (width == nil)
-    {	[_attributes setObject: @"100" forKey: @"width"];
+    if (file)
+    {
+        var path = /^([a-z]+:|\/)/i.test(file) ? file : [[CPBundle mainBundle] pathForResource:file];
+        [aPlatformObject setImage:[[CPImage alloc] initWithContentsOfFile:path]];
     }
 
-  return platformObject;
+    return aPlatformObject;
 }
 
 @end

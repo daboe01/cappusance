@@ -1,163 +1,121 @@
 /* -*-objc-*-
-
+   GSMarkupTagScrollView.j - <scrollView>
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
-   Date: January 2003
    Author of Cappuccino port: Daniel Boehringer (2012)
 
-   This file is part of GNUstep Renaissance
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
+*/
 
-   This library is free software; you can redistribute it and/or
-   modify it under the terms of the GNU Library General Public
-   License as published by the Free Software Foundation; either
-   version 2 of the License, or (at your option) any later version.
-   
-   This library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
-
-   You should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
-*/ 
+/*
+ * <scrollView hasHorizontalScroller="no" hasVerticalScroller="yes"
+ *             autohidesScrollers="yes" borderType="none|line|bezel|groove"
+ *             scrollerStyle="legacy|overlay" scrollerKnobStyle="default|dark|light">
+ *     <tableView .../>
+ * </scrollView>
+ *
+ * Scrollers are shown unless disabled.  Without a horizontal scroller the
+ * document view tracks the width of the scroll view.
+ */
 
 @import "GSMarkupTagView.j"
 
+@implementation GSMarkupTagScrollView : GSMarkupTagView
 
-@implementation GSMarkupTagScrollView: GSMarkupTagView
-
-+ (CPString) tagName
++ (CPString)tagName
 {
-  return @"scrollView";
+    return @"scrollView";
 }
 
-+ (Class) platformObjectClass
++ (Class)platformObjectClass
 {
-  return [CPScrollView class];
+    return [CPScrollView class];
 }
 
-- (id) initPlatformObject: (id)platformObject
++ (CPArray)attributeSpecs
 {
-  platformObject = [platformObject init];
-  
-  /* hasHorizontalScroller (FIXME name) */
-  if ([self boolValueForAttribute: @"hasHorizontalScroller"] == 0)
-    {
-      [platformObject setHasHorizontalScroller: NO];
-    }
-  else
-    {
-      [platformObject setHasHorizontalScroller: YES];
-    }
-  
-
-  /* hasVerticalScroller (FIXME name) */  
-  if ([self boolValueForAttribute: @"hasVerticalScroller"] == 0)
-    {
-      [platformObject setHasVerticalScroller: NO];
-    }
-  else
-    {
-      [platformObject setHasVerticalScroller: YES];
-    }
-
-/* borderType - if none is given, the default is Bezel on GNUstep and
- * none on Apple Mac OS X.  This attribute is called 'borderType', and
- * not 'border', because 'border' is already used for autolayout
- * purposes.  You should use sparingly this attribute - usually you
- * can/should allow the default border type for your platform to be
- * used.
- */
-  {
-    var theType = CPNoBorder;    /* Default on Apple Mac OS X */
-    var border = [_attributes objectForKey: @"borderType"];
-    
-    if (border != nil)
-      {
-	if ([border isEqualToString: @"none"] == YES)
-	  {
-	    theType = CPNoBorder;
-	  }
-	else if ([border isEqualToString: @"line"] == YES)
-	  {
-	    theType = CPLineBorder;
-	  }
-	else if ([border isEqualToString: @"bezel"] == YES)
-	  {
-	    theType =  CPBezelBorder;
-	  }
-	else if ([border isEqualToString: @"groove"] == YES)
-	  {
-	    theType =  CPGrooveBorder;
-          }
-      }
-    
-    [platformObject setBorderType: theType];
-  }
-  
-  /* Add content.  */
-  {
-    if ([_content count] > 0)
-      {
-	var view = [_content objectAtIndex: 0];
-	var v;
-	
-	v = [view platformObject];
-	if (v != nil  &&  [v isKindOfClass: [CPView class]])
-	  {
-	    [platformObject setDocumentView: v];
-	    /* I think this is a bug in gnustep's gui library:
-	     * CPClipView has autoresizesSubviews set, I'm not sure
-	     * why.  */
-		var mymask=CPViewNotSizable;
-		if(![platformObject hasHorizontalScroller])
-		{	mymask|= CPViewWidthSizable;
-			var myrect = [[platformObject contentView] frame];
-			var contentRect = [[platformObject documentView] frame];
-			contentRect.size.width=myrect.size.width;
-			[[platformObject documentView] setFrame: contentRect];
-		}
-	    [v setAutoresizingMask: mymask];
-	  }
-      }
-  }
-
-  return platformObject;
+    return [super attributeSpecs].concat([
+        GSAttr(@"autohidesScrollers",   GSMarkupBoolAttribute,  @selector(setAutohidesScrollers:)),
+        GSAttr(@"scrollerStyle",        GSMarkupEnumAttribute,  @selector(setScrollerStyle:), {
+            "legacy": GSConstant("CPScrollerStyleLegacy"), "overlay": GSConstant("CPScrollerStyleOverlay") }),
+        GSAttr(@"scrollerKnobStyle",    GSMarkupEnumAttribute,  @selector(setScrollerKnobStyle:), {
+            "default": GSConstant("CPScrollerKnobStyleDefault"), "dark": GSConstant("CPScrollerKnobStyleDark"),
+            "light": GSConstant("CPScrollerKnobStyleLight") }),
+        GSAttr(@"lineScroll",           GSMarkupFloatAttribute, @selector(setLineScroll:)),
+        GSAttr(@"pageScroll",           GSMarkupFloatAttribute, @selector(setPageScroll:))
+    ]);
 }
 
-- (id) postInitPlatformObject: (id)platformObject
+- (id)initPlatformObject:(id)aPlatformObject
 {
-  platformObject = [super postInitPlatformObject: platformObject];
+    aPlatformObject = [aPlatformObject initWithFrame:[self _initialFrame]];
 
-  /* FIXME - not sure how to set up this stuff for text view, if not
-   * here.  */
-  if ([[platformObject documentView] isKindOfClass: [CPTextView class]])
+    [aPlatformObject setHasHorizontalScroller:[self boolValueForAttribute:@"hasHorizontalScroller"] !== 0];
+    [aPlatformObject setHasVerticalScroller:[self boolValueForAttribute:@"hasVerticalScroller"] !== 0];
+
+    var borderType = [self enumValueForAttribute:@"borderType" values:{
+            "none": CPNoBorder, "line": CPLineBorder, "bezel": CPBezelBorder, "groove": CPGrooveBorder }];
+
+    [aPlatformObject setBorderType:(borderType === nil || borderType === undefined) ? CPNoBorder : borderType];
+
+    var content = [self tagContent],
+        documentView = content.length ? [content[0] platformObject] : nil;
+
+    if ([documentView isKindOfClass:[CPView class]])
     {
-      var textRect = [[platformObject contentView] frame];
-      var tv = [platformObject documentView];
-      
-      [tv setFrame: textRect];
-      [tv setHorizontallyResizable: NO];
-      [tv setVerticallyResizable: YES];
-      [tv setMinSize: CPMakeSize (0, 0)];
-      [tv setMaxSize: CPMakeSize (1E7, 1E7)];
-      [tv setAutoresizingMask: CPViewHeightSizable | CPViewWidthSizable];
-      [[tv textContainer] setContainerSize: CPMakeSize 
-			  (textRect.size.width, 1e7)];
-      [[tv textContainer] setWidthTracksTextView: YES];
+        [aPlatformObject setDocumentView:documentView];
+
+        var mask = CPViewNotSizable;
+
+        if (![aPlatformObject hasHorizontalScroller])
+        {
+            mask |= CPViewWidthSizable;
+
+            var frame = [documentView frame];
+            frame.size.width = [[aPlatformObject contentView] frameSize].width;
+            [documentView setFrame:frame];
+        }
+
+        [documentView setAutoresizingMask:mask];
     }
-	var width=[self intValueForAttribute:"width"];
-	if(width)
-	{	var myrect = [[platformObject contentView] frame];
-		myrect.size.width=width;
-		[[platformObject contentView] setFrame: myrect];
-	}
 
+    return aPlatformObject;
+}
 
+- (id)postInitPlatformObject:(id)aPlatformObject
+{
+    aPlatformObject = [super postInitPlatformObject:aPlatformObject];
 
-  return platformObject;
+    var documentView = [aPlatformObject documentView];
+
+    if ([documentView isKindOfClass:[CPTextView class]])
+    {
+        var contentFrame = [[aPlatformObject contentView] frame];
+
+        [documentView setFrame:contentFrame];
+        [documentView setAutoresizingMask:CPViewWidthSizable | CPViewHeightSizable];
+
+        GSPerformIfResponds(documentView, @selector(setHorizontallyResizable:), NO);
+        GSPerformIfResponds(documentView, @selector(setVerticallyResizable:), YES);
+        GSPerformIfResponds(documentView, @selector(setMinSize:), CGSizeMake(0, 0));
+        GSPerformIfResponds(documentView, @selector(setMaxSize:), CGSizeMake(1e7, 1e7));
+
+        var container = [documentView respondsToSelector:@selector(textContainer)] ? [documentView textContainer] : nil;
+
+        GSPerformIfResponds(container, @selector(setContainerSize:), CGSizeMake(contentFrame.size.width, 1e7));
+        GSPerformIfResponds(container, @selector(setWidthTracksTextView:), YES);
+    }
+
+    var width = parseFloat([_attributes objectForKey:@"width"]);
+
+    if (width > 0)
+    {
+        var frame = [[aPlatformObject contentView] frame];
+        frame.size.width = width;
+        [[aPlatformObject contentView] setFrame:frame];
+    }
+
+    return aPlatformObject;
 }
 
 @end

@@ -1,167 +1,118 @@
 /* -*-objc-*-
-   GSMarkupTagMenu.m
-
-   Copyright (C) 2002 Free Software Foundation, Inc.
+   GSMarkupTagMenu.j - <menu>
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
-   Date: March 2002, November 2002
 
-   var file is part of GNUstep Renaissance
-
-   This library is free software; you can redistribute it and/or
-   var it under the terms of the GNU Library General Public
-   License as published by the Free Software Foundation; either
-   version 2 of the License, or (at your option) any later version.
-   
-   var library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
-
-   var should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
 */
 
-@import "GSMarkupTagObject.j"
+/*
+ * <menu type="main">
+ *     <menu title="File">
+ *         <menuItem title="Open" action="open:" keyEquivalent="o"/>
+ *         <menuSeparator/>
+ *     </menu>
+ * </menu>
+ *
+ * type: main (becomes the application's main menu), windows, services,
+ * font.  autoenablesItems="no" disables automatic validation.  A nested
+ * <menu> becomes a submenu.
+ */
 
+@import "GSMarkupTagMenuItem.j"
 
-@implementation GSMarkupTagMenu: GSMarkupTagObject
-+ (CPString) tagName
+@implementation GSMarkupTagMenu : GSMarkupTagObject
+
++ (CPString)tagName
 {
-  return @"menu";
+    return @"menu";
 }
 
-- (id) allocPlatformObject
++ (CPArray)localizableAttributes
 {
-  var platformObject = nil;
-  var type = [_attributes objectForKey: @"type"];
+    return [@"title"];
+}
 
++ (CPArray)attributeSpecs
+{
+    return [super attributeSpecs].concat([
+        GSAttr(@"autoenablesItems", GSMarkupBoolAttribute,  @selector(setAutoenablesItems:)),
+        GSAttr(@"minimumWidth",     GSMarkupFloatAttribute, @selector(setMinimumWidth:)),
+        GSAttr(@"showsStateColumn", GSMarkupBoolAttribute,  @selector(setShowsStateColumn:)),
+        GSAttr(@"font",             GSMarkupFontAttribute,  @selector(setFont:))
+    ]);
+}
 
-  if (type != nil)
-  {
-    if ([type isEqualToString: @"font"])
-	{
-	  platformObject = [[CPFontManager sharedFontManager] fontMenu: YES];  
-	} else if( [type isEqualToString: @"main"])
-	{ platformObject=[CPApp mainMenu];
-	}
+- (CPString)_type
+{
+    return [_attributes objectForKey:@"type"];
+}
 
-    }
-  
-  if (platformObject == nil)
+- (id)allocPlatformObject
+{
+    if ([self _type] === @"font")
     {
-      platformObject = [CPMenu alloc];
+        var fontManager = [CPFontManager sharedFontManager];
+
+        if ([fontManager respondsToSelector:@selector(fontMenu:)])
+            return [fontManager fontMenu:YES];
     }
 
-  return platformObject;
+    return [CPMenu alloc];
 }
 
-
-- (id) initPlatformObject: (id)platformObject
+- (id)initPlatformObject:(id)aPlatformObject
 {
+    var title = [self localizedStringValueForAttribute:@"title"];
 
-  /* title */
-  {
-    var title = [self localizedStringValueForAttribute: @"title"];
-
-    if ([[_attributes objectForKey: @"type"] isEqualToString: @"font"] )
-      {
-	/* This is special.  In this case, allocPlatformObject gave us
-	 * an instance which is already init-ed!
-	 */
-	if (title != nil)
-	  {
-	    [platformObject setTitle: title];
-	  }
-      }
-    else
-      {
-	/* In all other cases, we must do an -init of some sort now.
-	 */
-	if (title != nil)
-	  {
-	    platformObject = [platformObject initWithTitle: title];
-	  }
-	else
-	  {
-	    platformObject = [platformObject init];
-	  }
-      }
-  }
-  
-  
-  /* type */
-  {
-    var type = [_attributes objectForKey: @"type"];
-  
-    if (type != nil)
-      {
-	 if ([type isEqualToString: @"windows"])
-	  {
-	    [CPApp setWindowsMenu: platformObject];
-	  }
-	else if ([type isEqualToString: @"services"])
-	  {
-	    [CPApp setServicesMenu: platformObject];
-	  }
-	else if ([type isEqualToString: @"font"])
-	  {
-	    /* The menu has already been created as font menu.  */
-          }
-	/* Other types ignored for compatibility with future
-	 * expansions.  */
-      }    
-  }
-
-  /* autoenablesItems */
-  {
-    var autoenablesItems = [self boolValueForAttribute: @"autoenablesItems"];
-    if (autoenablesItems == 0)
-      {
-	[platformObject setAutoenablesItems: NO];
-      }
-  }
-  
-  return platformObject;
-}
--(id) postInitPlatformObject: platformObject
-{	var type = [_attributes objectForKey: @"type"];
-	if( type&& [type isEqualToString: @"main"])
-		[CPMenu setMenuBarVisible:YES];
-
-  /* Create content.  */
-  var count = [_content count];
-  
-  for (var i = 0; i < count; i++)
+    /* The font menu comes initialised.  */
+    if ([self _type] === @"font" && [aPlatformObject respondsToSelector:@selector(itemArray)])
     {
-      /* We have as content either <menuItem> tags, or <menu> tags.  */
-      var tag = [_content objectAtIndex: i];
-      var item = [tag platformObject];
+        if (title)
+            [aPlatformObject setTitle:title];
 
-      /* If what we decoded really is a CPMenu, not a CPMenuItem,
-       * wrap it up into a CPMenuItem.
-       */
-	if ([item isKindOfClass: [CPMenu class]])
-	{
-	  var menu = item;
-	  item = [[CPMenuItem alloc] initWithTitle: [menu title]
-				     action: NULL
-				     keyEquivalent: @""];
-		[item setSubmenu: menu];
-
-	  [platformObject addItem: item];
-	  [platformObject setSubmenu:menu forItem: item ];
-	} else if (item != nil  &&  [item isKindOfClass: [CPMenuItem class]])
-	 {	[platformObject addItem: item];
-	 }
+        return aPlatformObject;
     }
-	return platformObject;
+
+    return title ? [aPlatformObject initWithTitle:title] : [aPlatformObject init];
 }
-+ (CPArray) localizableAttributes
+
+- (id)postInitPlatformObject:(id)aMenu
 {
-  return [CPArray arrayWithObject: @"title"];
+    var content = [self tagContent];
+
+    for (var i = 0; i < content.length; i++)
+    {
+        var item = [content[i] platformObject];
+
+        if ([item isKindOfClass:[CPMenu class]])
+        {
+            var submenuItem = [[CPMenuItem alloc] initWithTitle:[item title] action:nil keyEquivalent:@""];
+
+            [aMenu addItem:submenuItem];
+            [aMenu setSubmenu:item forItem:submenuItem];
+        }
+        else if ([item isKindOfClass:[CPMenuItem class]])
+            [aMenu addItem:item];
+    }
+
+    switch ([self _type])
+    {
+        case @"main":
+            [CPApp setMainMenu:aMenu];
+            [CPMenu setMenuBarVisible:YES];
+            break;
+
+        case @"windows":
+            GSPerformIfResponds(CPApp, @selector(setWindowsMenu:), aMenu);
+            break;
+
+        case @"services":
+            GSPerformIfResponds(CPApp, @selector(setServicesMenu:), aMenu);
+            break;
+    }
+
+    return aMenu;
 }
 
 @end
