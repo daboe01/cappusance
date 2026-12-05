@@ -1,55 +1,54 @@
 /* -*-objc-*-
-   GSMarkupTagHSpace.m
-
-   Copyright (C) 2002 Free Software Foundation, Inc.
+   GSMarkupTagHSpace.j - <space/>, <hspace/>, <vspace/>
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
-   Date: November 2002
 
-   This file is part of GNUstep Renaissance
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
+*/
 
-   This library is free software; you can redistribute it and/or
-   modify it under the terms of the GNU Library General Public
-   License as published by the Free Software Foundation; either
-   version 2 of the License, or (at your option) any later version.
-   
-   This library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
-
-   You should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
-*/ 
 @import "GSMarkupTagView.j"
+@import "GSAutoLayoutSpace.j"
 @import "GSAutoLayoutHSpace.j"
 
-@implementation GSMarkupTagHspace: GSMarkupTagView
+/* Expands in both directions.  */
+@implementation GSMarkupTagSpace : GSMarkupTagView
 
-+ (CPString) tagName
++ (CPString)tagName
 {
-  return @"hspace";
+    return @"space";
 }
 
-+ (Class) platformObjectClass
++ (Class)platformObjectClass
 {
-  return [GSAutoLayoutHSpace class];
+    return [GSAutoLayoutSpace class];
 }
 
 @end
 
-@implementation GSMarkupTagVspace: GSMarkupTagView
+@implementation GSMarkupTagHspace : GSMarkupTagSpace
 
-+ (NSString) tagName
++ (CPString)tagName
 {
-  return @"vspace";
+    return @"hspace";
 }
 
-+ (Class) platformObjectClass
++ (Class)platformObjectClass
 {
-  return [GSAutoLayoutVSpace class];
+    return [GSAutoLayoutHSpace class];
+}
+
+@end
+
+@implementation GSMarkupTagVspace : GSMarkupTagSpace
+
++ (CPString)tagName
+{
+    return @"vspace";
+}
+
++ (Class)platformObjectClass
+{
+    return [GSAutoLayoutVSpace class];
 }
 
 @end

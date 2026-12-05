@@ -1,194 +1,108 @@
 /* -*-objc-*-
-   GSMarkupTagMenuItem.m
+   GSMarkupTagMenuItem.j - <menuItem>, <menuSeparator>
 
    Copyright (C) 2002 Free Software Foundation, Inc.
-
    Author: Nicola Pero <n.pero@mi.flashnet.it>
-   Date: March 2002, November 2002
 
-   var file is part of GNUstep Renaissance
-
-   This library is free software; you can redistribute it and/or
-   var it under the terms of the GNU Library General Public
-   License as published by the Free Software Foundation; either
-   version 2 of the License, or (at your option) any later version.
-   
-   var library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
-
-   var should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
 */
-@import "GSMarkupTagObject.j"
 
-@implementation GSMarkupTagMenuItem: GSMarkupTagObject
-+ (CPString) tagName
+/*
+ * <menuItem title="Open..." action="open:" keyEquivalent="o"
+ *           keyEquivalentModifierMask="commandKey|shiftKey" target="#CPOwner"
+ *           image="open.png" tag="1" state="on|off|mixed" enabled="yes"
+ *           hidden="no" toolTip="..." indentationLevel="1" alternate="no"
+ *           representedObject="any string"/>
+ */
+
+@import "GSMarkupTagObjectAdditions.j"
+@import "GSMarkupTagButton.j"
+
+@implementation GSMarkupTagMenuItem : GSMarkupTagObject
+
++ (CPString)tagName
 {
-  return @"menuItem";
+    return @"menuItem";
 }
 
-- (id) allocPlatformObject
++ (CPArray)localizableAttributes
 {
-  return [CPMenuItem alloc];
+    return [@"title", @"toolTip"];
 }
 
-- (id) initPlatformObject: (id)platformObject
++ (CPArray)attributeSpecs
 {
-  /* title key action */
-  var title = [self localizedStringValueForAttribute: @"title"];
-  var keyEquivalent = [_attributes objectForKey: @"keyEquivalent"];
-  var action = NULL;
- 
-  {
-    var actionString = [_attributes objectForKey: @"action"];
-    if (actionString != nil)
-      {
-	action = CPSelectorFromString (actionString);
-	if (action == NULL)
-	  {
-	    CPLog (@"Warning: <%@> has non-existing action '%@'.  Ignored.",
-		   [[self class] tagName], actionString);
-	  }
-      }
-  }
-
-  /* Backward-compatible hack to support obsolete attribute 'key'.
-   * It will be removed one year from now, on 4 March 2009.
-   */
-  if (keyEquivalent == nil)
-    {
-      keyEquivalent = [_attributes objectForKey: @"key"];
-      if (keyEquivalent != nil)
-	{
-	  CPLog (@"The 'key' attribute of the <menuItem> tag is obsolete; please replace it with 'keyEquivalent'");
-	}
-    }
-
-  /* Mac OS X barfs on a nil keyEquivalent.  */
-  if (keyEquivalent == nil)
-    {
-      keyEquivalent = @"";
-    }
-  
-  /* Mac OS X barfs on a nil title.  */
-  if (title == nil)
-    {
-      title = @"";
-    }
-  
-  platformObject = [platformObject initWithTitle: title
-				   action: action
-				   keyEquivalent: keyEquivalent];
-  
-  /* image */
-  {
-    var image = [_attributes objectForKey: @"image"];
-
-    if (image != nil)
-      {
-	[platformObject setImage: [CPImage imageNamed: image]];
-      }
-  }
-
-  /* tag */
-  {
-    var tag = [_attributes objectForKey: @"tag"];
-    if (tag != nil)
-      {
-	[platformObject setTag: [tag intValue]];
-      }
-  }
-
-  /* enabled */
-  {
-    var enabled = [self boolValueForAttribute: @"enabled"];
-    if (enabled == 1)
-      {
-	[platformObject setEnabled: YES];
-      }
-    else if (enabled == 0)
-      {
-	[platformObject setEnabled: NO];
-      }
-  }
-
-  /* state */
-  {
-    var state = [_attributes objectForKey: @"state"];
-    if (state != nil)
-      {
-	if ([state isEqualToString: @"on"])
-	  {
-	    [platformObject setState: CPOnState];
-	  }
-	else if ([state isEqualToString: @"off"])
-	  {
-	    [platformObject setState: CPOffState];
-	  }
-	else if ([state isEqualToString: @"mixed"])
-	  {
-	    [platformObject setState: CPMixedState];
-	  }
-      }
-  }
-
-  /* keyEquivalentModifierMask */
-  {
-    var keyEquivalentModifierMask = [_attributes objectForKey: @"keyEquivalentModifierMask"];
-    if (keyEquivalentModifierMask != nil)
-      {
-	var maskValuesDictionary;
-	var mask = -1;
-
-	maskValuesDictionary 
-	  = [CPDictionary
-	      dictionaryWithObjectsAndKeys:
-		[CPNumber numberWithInt: 0], @"noKey",
-		/* According to the Apple Mac OS X reference, these
-		 * are the only three key equivalent modifier masks
-		 * recognized for menu items.
-		 */
-	      [CPNumber numberWithInt: CPControlKeyMask], @"controlKey",
-	      [CPNumber numberWithInt: CPAlternateKeyMask], @"alternateKey",
-	      [CPNumber numberWithInt: CPCommandKeyMask], @"commandKey",
-	      [CPNumber numberWithInt: CPShiftKeyMask], @"shiftKey",
-	      nil];
-
-	mask = [self integerMaskValueForAttribute: @"keyEquivalentModifierMask"
-		     withMaskValuesDictionary: maskValuesDictionary];
-	[platformObject setKeyEquivalentModifierMask: mask];
-      }
-  }
-
-  return platformObject;
+    return [super attributeSpecs].concat([
+        GSAttr(@"image",                        GSMarkupImageAttribute,     @selector(setImage:)),
+        GSAttr(@"alternateImage",               GSMarkupImageAttribute,     @selector(setAlternateImage:)),
+        GSAttr(@"tag",                          GSMarkupIntAttribute,       @selector(setTag:)),
+        GSAttr(@"enabled",                      GSMarkupBoolAttribute,      @selector(setEnabled:)),
+        GSAttr(@"hidden",                       GSMarkupBoolAttribute,      @selector(setHidden:)),
+        GSAttr(@"state",                        GSMarkupEnumAttribute,      @selector(setState:), GSStateValues()),
+        GSAttr(@"keyEquivalentModifierMask",    GSMarkupMaskAttribute,      @selector(setKeyEquivalentModifierMask:), GSKeyModifierValues()),
+        GSAttr(@"toolTip",                      GSMarkupLocalizedAttribute, @selector(setToolTip:)),
+        GSAttr(@"indentationLevel",             GSMarkupIntAttribute,       @selector(setIndentationLevel:)),
+        GSAttr(@"alternate",                    GSMarkupBoolAttribute,      @selector(setAlternate:)),
+        GSAttr(@"representedObject",            GSMarkupStringAttribute,    @selector(setRepresentedObject:)),
+        GSAttr(@"font",                         GSMarkupFontAttribute,      @selector(setFont:)),
+        GSAttr(@"textColor",                    GSMarkupColorAttribute,     @selector(setTextColor:))
+    ]);
 }
 
-+ (CPArray) localizableAttributes
+- (id)allocPlatformObject
 {
-  return [CPArray arrayWithObject: @"title"];
+    return [CPMenuItem alloc];
+}
+
+- (SEL)_action
+{
+    var action = [_attributes objectForKey:@"action"];
+    return action ? CPSelectorFromString(action) : nil;
+}
+
+- (CPString)_keyEquivalent
+{
+    var keyEquivalent = [_attributes objectForKey:@"keyEquivalent"];
+
+    if (keyEquivalent === nil && [_attributes objectForKey:@"key"] !== nil)
+    {
+        CPLog.warn("The 'key' attribute of <menuItem> is obsolete; use 'keyEquivalent'");
+        keyEquivalent = [_attributes objectForKey:@"key"];
+    }
+
+    return keyEquivalent || @"";
+}
+
+- (id)initPlatformObject:(id)aPlatformObject
+{
+    return [aPlatformObject initWithTitle:[self localizedStringValueForAttribute:@"title"] || @""
+                                   action:[self _action]
+                            keyEquivalent:[self _keyEquivalent]];
 }
 
 @end
 
 
-@implementation GSMarkupTagMenuSeparator:GSMarkupTagMenuItem
-+ (CPString) tagName
+@implementation GSMarkupTagMenuSeparator : GSMarkupTagMenuItem
+
++ (CPString)tagName
 {
-  return @"menuSeparator";
+    return @"menuSeparator";
 }
 
-- (id) allocPlatformObject
+- (id)allocPlatformObject
 {
-  return [CPMenuItem separatorItem];
+    return [CPMenuItem separatorItem];
 }
 
-- (id) initPlatformObject: (id)platformObject
+- (id)initPlatformObject:(id)aPlatformObject
 {
-  return platformObject;
+    return aPlatformObject;
+}
+
++ (CPArray)attributeSpecs
+{
+    return [];
 }
 
 @end

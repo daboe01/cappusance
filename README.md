@@ -72,7 +72,7 @@ Build native-feeling interfaces using standard controls. Just bind the UI direct
                  </scrollView>
                  
                 <!-- Action Bar: Add/Remove handled by the controller -->
-                <ButtonBar actionsButton="NO" target="#CPOwner.manuscriptsController" minusButtonAction="remove:"/>
+                <buttonBar actionsButton="NO" target="#CPOwner.manuscriptsController" minusButtonAction="remove:"/>
                  
                 <!-- Detail View: Text Editor -->
                 <!-- Binds to the 'content' column of the currently selected row -->
@@ -109,14 +109,14 @@ Initialize the store. That's it. Fireside detects the entity, subscribes to the 
 - (void)applicationDidFinishLaunching:(CPNotification)aNotification
 {
     // 1. Connect to the Backend
-    _store = [[FSStore alloc] initWithBaseURL: "http://127.0.0.1:3000/DB"];
+    _store = [[FSStore alloc] initWithBaseURL:"http://127.0.0.1:3000/DB"];
 
     // 2. Load the Model
     // Objects in markup can access this controller via '#CPOwner'
-    [CPBundle loadRessourceNamed: "model.gsmarkup" owner:self];
+    [CPBundle loadResourceNamed:"model.gsmarkup" owner:self];
 
     // 3. Load the GUI
-    [CPBundle loadRessourceNamed: "gui.gsmarkup" owner:self];
+    [CPBundle loadResourceNamed:"gui.gsmarkup" owner:self];
 
     // There is no step 4. 
     // Data fetches automatically. Edits save automatically. 
@@ -196,6 +196,26 @@ app.get('/DB/:table', async ctx => {
     await ctx.render({ json: rows });
 });
 
+// GET /DB/:table/:column/like/:value  (fuzzy relationships)
+app.get('/DB/:table/:column/like/:value', async ctx => {
+    const { table, column, value } = ctx.req.params;
+    const rows = await ctx.sql`
+        SELECT * FROM ${ctx.sql(table)}
+        WHERE ${ctx.sql(column)}::text ILIKE ${'%' + value + '%'}
+    `;
+    await ctx.render({ json: rows });
+});
+
+// GET /DB/:table/:column/:value  (relationships, objectWithPK:, reload)
+// /DB/:table/1/1 is the legacy "all rows" request of fetchAllObjectsInEntity:
+app.get('/DB/:table/:column/:value', async ctx => {
+    const { table, column, value } = ctx.req.params;
+    const rows = (column === '1' && value === '1')
+        ? await ctx.sql`SELECT * FROM ${ctx.sql(table)}`
+        : await ctx.sql`SELECT * FROM ${ctx.sql(table)} WHERE ${ctx.sql(column)} = ${value}`;
+    await ctx.render({ json: rows });
+});
+
 // POST /DB/:table/:pk
 app.post('/DB/:table/:pk', async ctx => {
     const { table, pk } = ctx.req.params;
@@ -248,6 +268,70 @@ app.start();
 A comprehensive, real-world use case utilizing these technologies can be found here:
 <https://github.com/daboe01/Clinical>
 
+
+## Tag Reference
+
+All tags accept `id`. Attribute values starting with `#` are references to
+other objects (`#CPOwner`, `#otherId.some.keyPath`) and become outlets,
+except for `...Binding` and colour attributes. Unknown attributes are
+ignored; attributes the running Cappuccino version does not support are
+skipped silently.
+
+| Area | Tags |
+|------|------|
+| Layout | `hbox`, `vbox` (`type="proportional"`), `space`, `hspace`, `vspace`, `box`, `splitView`, `scrollView`, `stackView`, `tabView`/`tabViewItem`, `visualEffectView`, `view` |
+| Windows | `window`, `panel`, `toolbar`/`toolbarItem`/`toolbarSpace`/`toolbarFlexibleSpace`/`toolbarSeparator`, `popover` |
+| Controls | `button`, `checkBox`, `switchButton`, `radio` (`group="..."`), `popUpButton`/`popUpButtonItem`, `segmentedControl`/`segmentedControlItem`, `slider`, `stepper`, `levelIndicator`, `progressIndicator`, `colorWell`, `datePicker`, `image`, `label` |
+| Text | `textField`, `secureTextField` (`secureField`), `searchField`, `tokenField`, `comboBox`/`comboBoxItem`, `comboBoxTagValue`, `textView`, `webView` |
+| Collections | `tableView`/`tableColumn`, `outlineView`, `browser`, `collectionView`, `buttonBar`, `ruleEditor`, `predicateEditor`/`predicateEditorRowTemplate` |
+| Menus | `menu`, `menuItem`, `menuSeparator` |
+| Controllers | `arrayController` (Fireside), `objectController`, `treeController`, `dictionaryController`, `userDefaultsController`, `viewController`, `windowController` |
+| Foundation | `sortDescriptor`, `predicate`, `numberFormatter`, `dateFormatter` |
+| Connectors | `outlet`, `control`, `binding` (`binding="enabled"`, `continuous`, `nullPlaceholder`, `valueTransformer`) |
+| Fireside | `entity`, `column`, `relationship` (`type="toOne|toMany|fuzzy"`) |
+
+Every tag file documents its attributes in its header comment.
+
+### Common view attributes
+
+`x y width height`, `halign valign` (`expand wexpand min center max`, also
+`left right top bottom`), `hexpand vexpand`, `hborder vborder border
+proportion` (read by the enclosing box), `toolTip hidden backgroundColor
+alphaValue tag`, `instanceOf="MyViewSubclass"`, `autoresizingMask`.
+
+Controls additionally support `action target enabled continuous font
+textColor textAlignment verticalAlignment controlSize lineBreakMode
+sendActionOn formatter="#fmt" formatterClass`.
+
+### Bindings
+
+`valueBinding` is the main binding (its meaning depends on the view: table
+content, popup `selectedTag`, controller `contentArray`, otherwise
+`value`). `itemsBinding` fills popups, combo boxes and segmented controls.
+Any other `<name>Binding` attribute binds `<name>`:
+
+```xml
+<button title="Delete" action="remove:" target="#ctrl"
+        enabledBinding="ctrl.canRemove" hiddenBinding="#CPOwner.readOnly"/>
+```
+
+### Colours, fonts and images
+
+Colours: `red`, `lightGray`, `clear`, `#36C`, `#3366CC`, `#3366CC80`,
+`rgba(0,0,0,0.5)`. Fonts: `font="bold 14"`, `font="Helvetica big"`,
+`font="small"`. Images: `image="logo"` (named), `image="img/logo.png"`
+(resource), `image="icon:home:24"` (Material icon).
+
+### Loading
+
+```objj
+[CPBundle loadResourceNamed:@"gui.gsmarkup" owner:self];                 // synchronous
+[CPBundle loadResourceNamed:@"gui.gsmarkup" owner:self completionHandler:function(decoder) { ... }];
+[CPBundle loadGSMarkupNamed:@"gui" owner:self];                          // GNUstep API
+```
+
+`loadRessourceNamed:owner:` still works.
+
 ## License
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -259,5 +343,3 @@ but WITHOUT ANY WARRANTY; without even the implied warranty of
 MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 GNU General Public License for more details.
 
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <http://www.gnu.org/licenses/>.

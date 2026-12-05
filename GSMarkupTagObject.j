@@ -1,376 +1,372 @@
 /* -*-objc-*-
-
+   GSMarkupTagObject.j - base class of all tags
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
-   Date: January 2003
    Author of Cappuccino port: Daniel Boehringer (2012)
 
-   This file is part of GNUstep Renaissance
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
+*/
 
-   This library is free software; you can redistribute it and/or
-   modify it under the terms of the GNU Library General Public
-   License as published by the Free Software Foundation; either
-   version 2 of the License, or (at your option) any later version.
-   
-   This library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
-
-   You should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
-*/ 
-
-@import <Foundation/CPBundle.j>
-@import "GSMarkupAwaker.j"
 /*
- * Private method to check that 'aClass' is the same, or a subclass,
- * of 'aPotentialSuperClass'.  Return YES if so, and NO if not.
+ * A tag object holds the attributes and content of one markup element and
+ * builds the corresponding "platform object" on demand:
+ *
+ *     platformObject = [self allocPlatformObject];
+ *     platformObject = [self initPlatformObject:platformObject];
+ *     [self applyAttributeSpecs:[[self class] attributeSpecs] toObject:platformObject];
+ *     platformObject = [self postInitPlatformObject:platformObject];
+ *
+ * Simple attributes are declared with +attributeSpecs instead of being
+ * parsed by hand.  Each spec is created with GSAttr(name, type, setter[,
+ * values]); the setter is only called if the platform object implements it,
+ * so markup degrades gracefully on older Cappuccino versions.
  */
-@implementation CPObject(_IsClassSubclassOfClass)
-+(BOOL) isSubclassOfClass:(Class) aPotentialSuperClass
-{	var aClass =[self class];
-	if (aClass == aPotentialSuperClass)
+
+@import <Foundation/Foundation.j>
+@import "GSRenaissanceCompat.j"
+@import "GSMarkupAwaker.j"
+@import "GSMarkupLocalizer.j"
+
+@typedef GSMarkupAttributeType
+GSMarkupStringAttribute     = "string";
+GSMarkupLocalizedAttribute  = "localized";
+GSMarkupBoolAttribute       = "bool";
+GSMarkupIntAttribute        = "int";
+GSMarkupFloatAttribute      = "float";
+GSMarkupColorAttribute      = "color";
+GSMarkupFontAttribute       = "font";
+GSMarkupImageAttribute      = "image";
+GSMarkupSelectorAttribute   = "selector";
+GSMarkupEnumAttribute       = "enum";       // values: { name: constant }
+GSMarkupMaskAttribute       = "mask";       // values: { name: bit }, "a | b"
+GSMarkupSizeAttribute       = "size";       // "w h" or "w,h"
+GSMarkupInsetAttribute      = "inset";      // "t r b l" or a single value
+
+/*!
+    Creates an attribute spec.  aSetter may be a selector or a JS function
+    (function(platformObject, value, tag)).
+*/
+function GSAttr(aName, aType, aSetter, someValues)
+{
+    return { name: aName, type: aType, setter: aSetter, values: someValues };
+}
+
+
+@implementation GSMarkupTagObject : CPObject
+{
+    CPMutableDictionary _attributes;
+    CPArray             _content;
+    id                  _platformObject;
+
+    /* Translates localizable strings; may be nil.  */
+    GSMarkupLocalizer   _localizer;
+
+    /* Registers platform objects so that they get -awakeFromGSMarkup.  */
+    GSMarkupAwaker      _awaker;
+}
+
++ (CPString)tagName
+{
+    return nil;
+}
+
++ (Class)platformObjectClass
+{
+    return Nil;
+}
+
+/*! Views and windows may be replaced by a subclass with instanceOf="MyClass".  */
++ (BOOL)useInstanceOfAttribute
+{
+    return NO;
+}
+
++ (CPArray)localizableAttributes
+{
+    return nil;
+}
+
+/*! Declarative attributes; subclasses concatenate with super.  */
++ (CPArray)attributeSpecs
+{
+    return [];
+}
+
+- (id)initWithAttributes:(CPDictionary)someAttributes content:(CPArray)someContent
+{
+    self = [super init];
+
+    if (self)
     {
-		return YES;
+        _attributes = someAttributes ? [CPMutableDictionary dictionaryWithDictionary:someAttributes] : [CPMutableDictionary dictionary];
+        _content = someContent || [];
     }
-	else
+
+    return self;
+}
+
+- (CPDictionary)attributes
+{
+    return _attributes;
+}
+
+- (CPArray)content
+{
+    return _content;
+}
+
+/*! The tag objects among the content (text nodes excluded).  */
+- (CPArray)tagContent
+{
+    var result = [];
+
+    for (var i = 0; i < _content.length; i++)
+        if ([_content[i] isKindOfClass:[GSMarkupTagObject class]])
+            result.push(_content[i]);
+
+    return result;
+}
+
+/*! The text content of the tag, or nil.  */
+- (CPString)textContent
+{
+    for (var i = 0; i < _content.length; i++)
+        if ([_content[i] isKindOfClass:[CPString class]])
+            return _content[i];
+
+    return nil;
+}
+
+/*! Sets an attribute only if the markup did not specify it.  */
+- (void)setDefaultValue:(CPString)aValue forAttribute:(CPString)anAttribute
+{
+    if ([_attributes objectForKey:anAttribute] === nil)
+        [_attributes setObject:aValue forKey:anAttribute];
+}
+
+- (CPArray)localizableStrings
+{
+    var strings = [];
+
+    for (var i = 0; i < _content.length; i++)
     {
-		while (aClass != Nil)
+        var o = _content[i];
+
+        if ([o isKindOfClass:[GSMarkupTagObject class]])
+            strings = strings.concat([o localizableStrings] || []);
+        else if ([o isKindOfClass:[CPString class]])
+            strings.push(o);
+    }
+
+    var localizable = [[self class] localizableAttributes] || [];
+
+    for (var i = 0; i < localizable.length; i++)
+    {
+        var value = [_attributes objectForKey:localizable[i]];
+
+        if (value !== nil)
+            strings.push(value);
+    }
+
+    return strings;
+}
+
+#pragma mark - Awaker & localizer
+
+- (void)setAwaker:(GSMarkupAwaker)anAwaker
+{
+    _awaker = anAwaker;
+    [[self tagContent] makeObjectsPerformSelector:@selector(setAwaker:) withObject:anAwaker];
+}
+
+- (void)setLocalizer:(GSMarkupLocalizer)aLocalizer
+{
+    _localizer = aLocalizer;
+    [[self tagContent] makeObjectsPerformSelector:@selector(setLocalizer:) withObject:aLocalizer];
+}
+
+- (CPString)localizedStringValueForAttribute:(CPString)anAttribute
+{
+    var value = [_attributes objectForKey:anAttribute];
+
+    if (value === nil || value === undefined)
+        return nil;
+
+    return _localizer ? [_localizer localizeString:value] : value;
+}
+
+- (CPString)localizedString:(CPString)aString
+{
+    return _localizer ? [_localizer localizeString:aString] : aString;
+}
+
+#pragma mark - Platform object
+
+- (void)setPlatformObject:(id)anObject
+{
+    if (_platformObject === anObject)
+        return;
+
+    if (_platformObject)
+        [_awaker deregisterObject:_platformObject];
+
+    _platformObject = anObject;
+
+    if (anObject)
+        [_awaker registerObject:anObject];
+}
+
+- (id)platformObject
+{
+    if (!_platformObject)
+    {
+        var platformObject = [self allocPlatformObject];
+
+        platformObject = [self initPlatformObject:platformObject];
+
+        if (platformObject)
+            [self applyAttributeSpecs:[[self class] attributeSpecs] toObject:platformObject];
+
+        platformObject = [self postInitPlatformObject:platformObject];
+
+        [self setPlatformObject:platformObject];
+    }
+
+    return _platformObject;
+}
+
+/*!
+    Used by container tags that create the platform object themselves (e.g.
+    a popup button creates its items): runs the normal initialisation on
+    anObject and adopts it as this tag's platform object.
+*/
+- (id)adoptPlatformObject:(id)anObject
+{
+    var platformObject = [self initPlatformObject:anObject];
+
+    if (platformObject)
+        [self applyAttributeSpecs:[[self class] attributeSpecs] toObject:platformObject];
+
+    platformObject = [self postInitPlatformObject:platformObject];
+
+    [self setPlatformObject:platformObject];
+
+    return platformObject;
+}
+
+- (id)allocPlatformObject
+{
+    var platformObjectClass = [[self class] platformObjectClass];
+
+    if ([[self class] useInstanceOfAttribute])
+    {
+        var className = [_attributes objectForKey:@"instanceOf"];
+
+        if (className)
         {
-			aClass = [aClass superclass];
-			
-			if (aClass == aPotentialSuperClass)
-            {
-				return YES;
-            }
-        } 
-		return NO;
-    }
-}
-@end
+            var customClass = CPClassFromString(className);
 
-@implementation GSMarkupTagObject: CPObject
-{	CPDictionary _attributes;
-	CPArray _content;
-	id _platformObject;
-
-  /* The following is used, if not nil, to translate localizable
-   * strings when creating the platform objects.  */
-  id _localizer;
-
-  /* The following is used, if not nil, to record the platformObject
-   * the first time that it is created.  The method
-   * -(void)recordPlatformObject: of the _awaker must be called when
-   * the _platformObject is created.  Later, the decoder will ask the
-   * _awaker to awake all platformObjects registered with it.  The
-   * _awaker will send a awakeFromGSMarkup message to all registered
-   * platformObjects which respond to that message.
-   */
-  id _awaker;
-}
-
-+ (CPString) tagName
-{
-  return nil;
-}
-
-- (id) initWithAttributes: (CPDictionary)attributes
-		  content: (CPArray)content
-{
-  _attributes = attributes;
-  _content = content;
-  return self;
-}
-
-- (void) dealloc
-{
-  [super dealloc];
-}
-
-- (CPDictionary) attributes
-{
-  return _attributes;
-}
-
-- (CPArray) content
-{
-  return _content;
-}
-
-- (CPArray) localizableStrings
-{
-  var a = [CPMutableArray array];
-  var att;
-  var i, count;
-
-  /* First, extract localizable strings from content.  */
-  count = [_content count];
-  
-  for (i = 0; i < count; i++)
-    {
-      var o = [_content objectAtIndex: i];
-
-      if ([o isKindOfClass: [GSMarkupTagObject class]])
-	{
-	  var k = [o localizableStrings];
-	  if (k != nil)
-	    {
-	      [a addObjectsFromArray: k];
-	    }
-	}
-      else if ([o isKindOfClass: [CPString class]])
-	{
-	  [a addObject: o];
-	}
+            if (!customClass)
+                CPLog.warn("<" + [[self class] tagName] + ">: unknown class '" + className + "' in instanceOf");
+            else if (!platformObjectClass || [customClass isSubclassOfClass:platformObjectClass])
+                platformObjectClass = customClass;
+            else
+                CPLog.warn("<" + [[self class] tagName] + ">: " + className + " is not a subclass of " + CPStringFromClass(platformObjectClass));
+        }
     }
 
-  /* Then, extract localizable strings from attributes.  */
-  att = [[self class] localizableAttributes];
-
-  count = [att count];
-  
-  for (i = 0; i < count; i++)
-    {
-      var attribute = [att objectAtIndex: i];
-      var value = [_attributes objectForKey: attribute];
-      if (value != nil)
-      {
-	[a addObject: value];
-      }
-    }
-  
-  return a;
+    return platformObjectClass ? [platformObjectClass alloc] : nil;
 }
 
-+ (CPArray) localizableAttributes
+- (id)initPlatformObject:(id)aPlatformObject
 {
-  return nil;
+    return [aPlatformObject init];
 }
 
-- (void) setAwaker: (GSMarkupAwaker)awaker
+- (id)postInitPlatformObject:(id)aPlatformObject
 {
-  var i, count;
+    return aPlatformObject;
+}
 
-  _awaker = awaker;
+#pragma mark - Declarative attributes
 
-  count = [_content count];
-  
-  for (i = 0; i < count; i++)
+- (id)valueForAttributeSpec:(Object)aSpec
+{
+    var name = aSpec.name;
+
+    if ([_attributes objectForKey:name] === nil)
+        return nil;
+
+    switch (aSpec.type)
     {
-      var o = [_content objectAtIndex: i];
-      
-      if ([o isKindOfClass: [GSMarkupTagObject class]])
-	{
-	  [o setAwaker: awaker];
-	}
+        case GSMarkupLocalizedAttribute:
+            return [self localizedStringValueForAttribute:name];
+
+        case GSMarkupBoolAttribute:
+            var flag = [self boolValueForAttribute:name];
+            return flag === -1 ? nil : (flag === 1);
+
+        case GSMarkupIntAttribute:
+            var i = parseInt([_attributes objectForKey:name], 10);
+            return isNaN(i) ? nil : i;
+
+        case GSMarkupFloatAttribute:
+            var f = parseFloat([_attributes objectForKey:name]);
+            return isNaN(f) ? nil : f;
+
+        case GSMarkupColorAttribute:
+            return [self colorValueForAttribute:name];
+
+        case GSMarkupFontAttribute:
+            return [self fontValueForAttribute:name];
+
+        case GSMarkupImageAttribute:
+            return [self imageValueForAttribute:name];
+
+        case GSMarkupSelectorAttribute:
+            return CPSelectorFromString([_attributes objectForKey:name]);
+
+        case GSMarkupEnumAttribute:
+            return [self enumValueForAttribute:name values:aSpec.values];
+
+        case GSMarkupMaskAttribute:
+            return [self maskValueForAttribute:name values:aSpec.values];
+
+        case GSMarkupSizeAttribute:
+            return [self sizeValueForAttribute:name];
+
+        case GSMarkupInsetAttribute:
+            return [self insetValueForAttribute:name];
+
+        case GSMarkupStringAttribute:
+        default:
+            return [_attributes objectForKey:name];
     }
 }
 
-- (void) setPlatformObject: (id)object
+- (void)applyAttributeSpecs:(CPArray)someSpecs toObject:(id)anObject
 {
-  if (_platformObject == object)
+    for (var i = 0; i < someSpecs.length; i++)
     {
-      return;
-    }
+        var spec = someSpecs[i],
+            value = [self valueForAttributeSpec:spec];
 
-  if (_platformObject != nil)
-    {
-      /* The following will do nothing if _awaker is nil.  */
-      [_awaker deregisterObject: _platformObject];
-    }
+        if (value === nil || value === undefined)
+            continue;
 
-  _platformObject = object;
-
-  if (object != nil)
-    {
-      /* The following will do nothing if _awaker is nil.  */
-      [_awaker registerObject: object];
+        if (typeof spec.setter === "function")
+            spec.setter(anObject, value, self);
+        else if ([anObject respondsToSelector:spec.setter])
+            [anObject performSelector:spec.setter withObject:value];
+        else
+            CPLog.debug("<" + [[self class] tagName] + ">: " + CPStringFromClass([anObject class]) + " ignores attribute '" + spec.name + "'");
     }
 }
 
-- (id) platformObject
+- (CPString)description
 {
-  if (!_platformObject)
-    {
-      /* Build the object.  */
-      var platformObject = [self allocPlatformObject];
-      platformObject = [self initPlatformObject: platformObject];
-      platformObject = [self postInitPlatformObject: platformObject];
-
-      [self setPlatformObject: platformObject];
-      }
-
-  /* We own the object we return ... it is released when we are
-   * deallocated.  The caller should RETAIN it if it wants it to
-   * survive our deallocation.
-   */
-  return _platformObject;
-}
-
-- (id) allocPlatformObject
-{
-  var selfClass = [self class];
-  var poclass = [selfClass platformObjectClass];
-
-  if ([selfClass useInstanceOfAttribute])
-    {
-      var className = [_attributes objectForKey: @"instanceOf"];
-      
-      if (className != nil)
-	{
-	  var nonStandardClass = CPClassFromString (className);
-	  
-	  if (nonStandardClass != Nil)
-	    {
-		if ([nonStandardClass isSubclassOfClass:poclass])
-		{
-		  poclass = nonStandardClass;
-		}
-	    }
-	}
-    }
-
-  return [poclass alloc];
-}
-
-+ (Class) platformObjectClass
-{
-  return Nil;
-}
-
-+ (BOOL) useInstanceOfAttribute
-{
-  return NO;
-}
-
-- (id) initPlatformObject: (id)platformObject
-{
-  return [platformObject init];
-}
-
-- (id) postInitPlatformObject: (id)platformObject
-{
-  return platformObject;
-}
-
-- (CPString) description
-{
-  return [CPString stringWithFormat: 
-		     @"%@\nvar attributes =%@\nvar content =%@\var platformObject =%@",
-		   [super description],
-		   [_attributes description],
-		   [_content description],
-		   [_platformObject description]];
-}
-
-- (int) intValueForAttribute: (CPString)attribute
-{	return parseInt([_attributes objectForKey:attribute]);
-}
-
-- (int) stringValueForAttribute: (CPString)attribute
-{	return [_attributes objectForKey:attribute];
-}
-
-- (int) boolValueForAttribute: (CPString)attribute
-{
-  var value = [_attributes objectForKey: attribute];
-
-  if (value == nil)
-    {
-      return -1;
-    }
-
-  switch ([value length])
-    {
-    case 1:
-      {
-	var a = [value characterAtIndex: 0];
-	switch (a)
-	  {
-	  case 'y':
-	  case 'Y':
-	    return 1;
-
-	  case 'n':
-	  case 'N':
-	    return 0;
-	  }
-
-	return -1;
-      }
-    case 2:
-      {
-	var a = [value characterAtIndex: 0];
-	if (a == 'n'  ||  a == 'N')
-	  {
-	    var b = [value characterAtIndex: 1];
-	    if (b == 'o'  ||  b == 'O')
-	      {
-		return 0;
-	      }
-	  }
-	
-	return -1;
-      }
-    case 3:
-      {
-	var a = [value characterAtIndex: 0];
-	if (a == 'y'  ||  a == 'Y')
-	  {
-	    var b = [value characterAtIndex: 1];
-	    if (b == 'e'  ||  b == 'E')
-	      {
-		var c = [value characterAtIndex: 2];
-		if (c == 's'  ||  c == 'S')
-		  {
-		    return 1;
-		  }
-	      }
-	  }
-
-	return -1;
-      }
-    }
-
-  return -1;
-}
-
-- (void) setLocalizer: (GSMarkupLocalizer)localizer
-{
-  var i, count;
-
-  _localizer = localizer;
-
-  count = [_content count];
-  
-  for (i = 0; i < count; i++)
-    {
-      var o = [_content objectAtIndex: i];
-      
-      if ([o isKindOfClass: [GSMarkupTagObject class]])
-	{
-	  [o setLocalizer: localizer];
-	}
-    }
-}
-
-- (CPString) localizedStringValueForAttribute: (CPString)attribute
-{
-  var value = [_attributes objectForKey: attribute];
-
-  if (value == nil)
-    {
-      return nil;
-    }
-  else
-    {
-return value;	//<!>
-     return [_localizer localizeString: value];
-    }
+    return [CPString stringWithFormat:@"%@\nattributes = %@\ncontent = %@\nplatformObject = %@",
+            [super description], [_attributes description], [_content description], [_platformObject description]];
 }
 
 @end
-

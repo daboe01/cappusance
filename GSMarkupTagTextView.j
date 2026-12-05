@@ -1,160 +1,70 @@
+/* -*-objc-*-
+   GSMarkupTagTextView.j - <textView>
+
+   Author: Nicola Pero <n.pero@mi.flashnet.it>
+   Author of Cappuccino port: Daniel Boehringer (2012)
+
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
+*/
+
+/*
+ * <scrollView hasHorizontalScroller="no">
+ *     <textView editable="yes" richText="no" font="Courier 12"
+ *               textColor="black" backgroundColor="white"
+ *               textAlignment="left" textContainerInset="4 4">initial text</textView>
+ * </scrollView>
+ *
+ * A text view should always be enclosed in a scroll view, which sets up its
+ * resizing behaviour.
+ */
+
 @import <AppKit/CPTextView.j>
+@import "GSMarkupTagControl.j"
 
+@implementation GSMarkupTagTextView : GSMarkupTagView
 
-@implementation GSMarkupTagTextView: GSMarkupTagView
-+ (CPString) tagName
++ (CPString)tagName
 {
     return @"textView";
 }
 
-+ (Class) platformObjectClass
++ (Class)platformObjectClass
 {
     return [CPTextView class];
 }
 
-- (id) initPlatformObject: (id)platformObject
++ (CPArray)attributeSpecs
 {
-    /* Create the textview.  */
-    platformObject = [super initPlatformObject: platformObject];
-    
-    /* Set attributes of the textview.  */
-    
-/* eventual text is in the content.  */
-    var count = [_content count];
-    
-    if (count > 0)
-    {
-        var s = [_content objectAtIndex:0];
-        
-        if (s != nil  &&  [s isKindOfClass:[CPString class]])
-        {
-            [platformObject setString: s];
-        }
-        
-    }
-/* backgroundColor */
-    var c = [self colorValueForAttribute: @"backgroundColor"];
-    
-    if (c != nil)
-    {
-        [platformObject setBackgroundColor: c];
-    }
-/* editable */
-    var editable = [self boolValueForAttribute: @"editable"];
-    
-    if (editable == 1)
-    {
-        [platformObject setEditable: YES];
-    }
-    else if (editable == 0)
-    {
-        [platformObject setEditable: NO];
-    }
-    
-    /* selectable */
-    var selectable = [self boolValueForAttribute: @"selectable"];
-    
-    if (selectable == 1)
-    {
-        [platformObject setSelectable: YES];
-    }
-    else if (selectable == 0)
-    {
-        [platformObject setSelectable: NO];
-    }
+    GSControlValueTables();
 
-     /* enabled */
-      var enabled = [self boolValueForAttribute: @"enabled"];
-
-      if (enabled == 1)
-      {
-          [platformObject setEnabled: YES];
-      }
-      else if (enabled == 0)
-      {
-          [platformObject setEnabled: NO];
-      }
-
-    var param;
-    
-    /* richText (richtext or textonly?) */
-    param = [self boolValueForAttribute: @"richText"];
-    
-    if (param == 1)
-    {
-        [platformObject setRichText: YES];
-    }
-    else if (param == 0)
-    {
-        [platformObject setRichText: NO];
-    }
-    
-    /* usesFontPanel (uses the default font panel?) */
-    param =  [self boolValueForAttribute: @"usesFontPanel"];
-    
-    if (param == 1)
-    {
-        [platformObject setUsesFontPanel: YES];
-    }
-    else if (param == 0)
-    {
-        [platformObject setUsesFontPanel: NO];
-    }
-    
-    /* allowsUndo (should use the default undomanager) */
-    param = [self boolValueForAttribute: @"allowsUndo"];
-    
-    if (param == 1)
-    {
-        [platformObject setAllowsUndo: YES];
-    }
-    else if (param == 0)
-    {
-        [platformObject setAllowsUndo: NO];
-    }
-    
-    /* usesRuler (can use the ruler?) */
-    param = [self boolValueForAttribute: @"usesRuler"];
-    
-    if (param == 1)
-    {
-        [platformObject setUsesRuler: YES];
-    }
-    else if (param == 0)
-    {
-        [platformObject setUsesRuler: NO];
-    }
-    
-    /* importsGraphics (does it accept graphics or only text?) */
-    param = [self boolValueForAttribute: @"importGraphics"];
-    
-    if (param == 1)
-    {
-        [platformObject setImportsGraphics: YES];
-    }
-    else if (param == 0)
-    {
-        [platformObject setImportsGraphics: NO];
-    }
-    
-    /* TODO: font (big/medium/small, or bold etc)
-     *       alignment (left/right/center/natural) */
-    
-    /* Previoulsy, we were replacing here the platformObject with an enclosing
-     scrollview, so that size/resizing behaviours etc would be set for the
-     scrollview.  Unfortunately, var id ="text" attached to the textView tag
-     would then refer to the scrollview ... making it difficult to have
-     an outlet refer to the textview.  Code to set up the textview has been
-     moved in the scrollview class, so that var id ="xxx" works fine, but you
-     manually have to always enclose a textView into a scrollView.
-     */
-    
-    return platformObject;
+    return [super attributeSpecs].concat([
+        GSAttr(@"editable",             GSMarkupBoolAttribute,      @selector(setEditable:)),
+        GSAttr(@"selectable",           GSMarkupBoolAttribute,      @selector(setSelectable:)),
+        GSAttr(@"enabled",              GSMarkupBoolAttribute,      @selector(setEnabled:)),
+        GSAttr(@"richText",             GSMarkupBoolAttribute,      @selector(setRichText:)),
+        GSAttr(@"usesFontPanel",        GSMarkupBoolAttribute,      @selector(setUsesFontPanel:)),
+        GSAttr(@"allowsUndo",           GSMarkupBoolAttribute,      @selector(setAllowsUndo:)),
+        GSAttr(@"usesRuler",            GSMarkupBoolAttribute,      @selector(setUsesRuler:)),
+        GSAttr(@"importsGraphics",      GSMarkupBoolAttribute,      @selector(setImportsGraphics:)),
+        GSAttr(@"importGraphics",       GSMarkupBoolAttribute,      @selector(setImportsGraphics:)),
+        GSAttr(@"font",                 GSMarkupFontAttribute,      @selector(setFont:)),
+        GSAttr(@"textColor",            GSMarkupColorAttribute,     @selector(setTextColor:)),
+        GSAttr(@"insertionPointColor",  GSMarkupColorAttribute,     @selector(setInsertionPointColor:)),
+        GSAttr(@"textAlignment",        GSMarkupEnumAttribute,      @selector(setAlignment:), GSTextAlignmentValues),
+        GSAttr(@"textContainerInset",   GSMarkupSizeAttribute,      @selector(setTextContainerInset:))
+    ]);
 }
 
-- (id) postInitPlatformObject: (id)platformObject
+- (id)initPlatformObject:(id)aPlatformObject
 {
-    return [super postInitPlatformObject: platformObject];
+    aPlatformObject = [super initPlatformObject:aPlatformObject];
+
+    var text = [self textContent];
+
+    if (text)
+        [aPlatformObject setString:text];
+
+    return aPlatformObject;
 }
 
 @end

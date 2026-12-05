@@ -1,242 +1,205 @@
 /* -*-objc-*-
-
+   GSMarkupTagTableColumn.j - <tableColumn>
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
-   Date: January 2003
    Author of Cappuccino port: Daniel Boehringer (2012)
 
-   This file is part of GNUstep Renaissance
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
+*/
 
-   This library is free software; you can redistribute it and/or
-   modify it under the terms of the GNU Library General Public
-   License as published by the Free Software Foundation; either
-   version 2 of the License, or (at your option) any later version.
-   
-   This library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
+/*
+ * <tableColumn identifier="name" title="Name" keyPath="person.name"
+ *              width="120" minWidth="40" maxWidth="400" editable="yes"
+ *              resizable="yes" hidden="no" headerAlignment="center"
+ *              headerToolTip="..." sortKey="name" sortAscending="yes"
+ *              dataViewClass="MyCellView"/>
+ *
+ * With valueBinding on the table, each column is bound to
+ * arrangedObjects.<keyPath or identifier>.
+ */
 
-   You should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
-*/ 
+@import "GSMarkupTagObjectAdditions.j"
+@import "GSMarkupTagControl.j"
 
-@import "GSMarkupTagObject.j"
+@implementation GSMarkupTagTableColumn : GSMarkupTagObject
 
-@implementation GSMarkupTagTableColumn: GSMarkupTagObject
-
-+ (CPString) tagName
++ (CPString)tagName
 {
-  return @"tableColumn";
+    return @"tableColumn";
 }
 
-+ (Class) platformObjectClass
++ (Class)platformObjectClass
 {
-  return [FSTableColumn class];
+    return [FSTableColumn class];
 }
 
-- (id) initPlatformObject: (id)platformObject
++ (CPArray)localizableAttributes
 {
-  /* identifier */
-  {
-    var identifier = [_attributes objectForKey: @"identifier"];
+    return [@"title", @"headerToolTip"];
+}
 
-    if (identifier != nil)
-      {
-	platformObject = [platformObject initWithIdentifier: identifier];
-      }  
++ (CPArray)attributeSpecs
+{
+    GSControlValueTables();
+
+    return [super attributeSpecs].concat([
+        GSAttr(@"editable",         GSMarkupBoolAttribute,      @selector(setEditable:)),
+        GSAttr(@"minWidth",         GSMarkupFloatAttribute,     @selector(setMinWidth:)),
+        GSAttr(@"maxWidth",         GSMarkupFloatAttribute,     @selector(setMaxWidth:)),
+        GSAttr(@"width",            GSMarkupFloatAttribute,     @selector(setWidth:)),
+        GSAttr(@"hidden",           GSMarkupBoolAttribute,      @selector(setHidden:)),
+        GSAttr(@"headerToolTip",    GSMarkupLocalizedAttribute, @selector(setHeaderToolTip:)),
+        GSAttr(@"resizable",        GSMarkupBoolAttribute,      function(aColumn, aFlag)
+        {
+            if ([aColumn respondsToSelector:@selector(setResizingMask:)])
+                [aColumn setResizingMask:aFlag ? (CPTableColumnAutoresizingMask | CPTableColumnUserResizingMask) : CPTableColumnNoResizing];
+            else
+                GSPerformIfResponds(aColumn, @selector(setResizable:), aFlag);
+        }),
+        GSAttr(@"headerAlignment",  GSMarkupEnumAttribute,      function(aColumn, anAlignment)
+        {
+            GSPerformIfResponds([aColumn headerView], @selector(setAlignment:), anAlignment);
+        }, GSTextAlignmentValues)
+    ]);
+}
+
+/* Outline views need the standard column class (see GSMarkupTagOutlineView).  */
+- (id)allocPlatformObject
+{
+    return self._gsUsesPlainColumn ? [CPTableColumn alloc] : [super allocPlatformObject];
+}
+
+- (id)initPlatformObject:(id)aPlatformObject
+{
+    var identifier = [_attributes objectForKey:@"identifier"];
+
+    if (identifier)
+        aPlatformObject = [aPlatformObject initWithIdentifier:identifier];
     else
-      {
-	/* FIXME: truly, this is invalid ... identifier *must* be
-	 * there.  */
-	platformObject = [platformObject init];
-      }
-  }
-  
-  /* editable */
-  {
-    var editable = [self boolValueForAttribute: @"editable"];
-    
-    if (editable == 1)
-      {
-	[platformObject setEditable: YES];
-      }
-    else if (editable == 0)
-      {
-	[platformObject setEditable: NO];
-      }
-  }
+    {
+        CPLog.warn("<tableColumn> without identifier");
+        aPlatformObject = [aPlatformObject init];
+    }
 
-  /* title */
-  {
-    var title = [self localizedStringValueForAttribute: @"title"];
-    if (title != nil)
-      {
-	[[platformObject headerView] setStringValue: title];
-      }
-  }
+    var title = [self localizedStringValueForAttribute:@"title"];
 
-  /* minWidth */
-  {
-    var aValue = [_attributes objectForKey: @"minWidth"];
-    
-    if (aValue != nil)
-      {
-	[platformObject setMinWidth: [aValue intValue]];
-      }
-  }
+    if (title !== nil)
+        [[aPlatformObject headerView] setStringValue:title];
 
-  /* maxWidth */
-  {
-    var aValue = [_attributes objectForKey: @"maxWidth"];
-    
-    if (aValue != nil)
-      {
-	[platformObject setMaxWidth: [aValue intValue]];
-      }
-  }
+    var sortKey = [_attributes objectForKey:@"sortKey"];
 
-  /* width */
-  {
-    var aValue = [_attributes objectForKey: @"width"];
-    
-    if (aValue != nil)
-      {
-	[platformObject setWidth: [aValue intValue]];
-      }
-  }
-  
-  /* resizable */
-  {
-    var resizable = [self boolValueForAttribute: @"resizable"];
-    if (resizable == 1)
-      {
-	[platformObject setResizable: YES];	
-      }
-    else if (resizable == 0)
-      {
-	[platformObject setResizable: NO];
-      }
-  }
-  return platformObject;
-}
+    if (sortKey)
+        [aPlatformObject setSortDescriptorPrototype:[CPSortDescriptor sortDescriptorWithKey:sortKey
+                                                                                  ascending:[self boolValueForAttribute:@"sortAscending"] !== 0]];
 
-+ (CPArray) localizableAttributes
-{
-  return [CPArray arrayWithObject: @"title"];
+    var dataViewClass = CPClassFromString([_attributes objectForKey:@"dataViewClass"]);
+
+    if (dataViewClass)
+        [aPlatformObject setDataView:[[dataViewClass alloc] initWithFrame:CGRectMakeZero()]];
+
+    return aPlatformObject;
 }
 
 @end
 
-@implementation FSTableColumn:CPTableColumn
--(void) setDataView:(CPView) aView
+
+/*
+ * A table column whose data views read and write their values through the
+ * column's bindings (supports popup buttons bound by tag, and undo through
+ * FSArrayController).
+ */
+@implementation FSTableColumn : CPTableColumn
+
+- (void)setDataView:(CPView)aView
 {
     [super setDataView:aView];
-    [_tableView _reloadDataViews];
+
+    var tableView = [self tableView];
+
+    if ([tableView respondsToSelector:@selector(_reloadDataViews)])
+        [tableView _reloadDataViews];
+}
+
+- (id)_valueForBindingInfo:(CPDictionary)anInfo row:(unsigned)aRow
+{
+    var destination = [anInfo objectForKey:CPObservedObjectKey],
+        keyPath = [anInfo objectForKey:CPObservedKeyPathKey],
+        dotIndex = keyPath.lastIndexOf(".");
+
+    if (dotIndex === -1)
+        return [[destination valueForKeyPath:keyPath] objectAtIndex:aRow];
+
+    /* Avoid computing the value for every row: get the array, then the
+     * single object.  */
+    var firstValue = [destination valueForKeyPath:keyPath.substring(0, dotIndex)],
+        secondPart = keyPath.substring(dotIndex + 1);
+
+    if ([firstValue isKindOfClass:[CPArray class]])
+        return aRow < [firstValue count] ? [[firstValue objectAtIndex:aRow] valueForKeyPath:secondPart] : nil;
+
+    return [[firstValue valueForKeyPath:secondPart] objectAtIndex:aRow];
 }
 
 - (void)_prepareDataView:(CPView)aDataView forRow:(unsigned)aRow
 {
-    var bindingsDictionary = [CPBinder allBindingsForObject:self],
-        keys = [bindingsDictionary allKeys];
+    var bindings = [CPBinder allBindingsForObject:self],
+        keys = [bindings allKeys];
 
-    for (var i = 0, count = [keys count]; i < count; i++)
+    for (var i = 0; i < keys.length; i++)
     {
-        var bindingName = keys[i],
-            bindingPath = [aDataView _replacementKeyPathForBinding:bindingName],
-            binding = [bindingsDictionary objectForKey:bindingName],
-            bindingInfo = binding._info,
-            destination = [bindingInfo objectForKey:CPObservedObjectKey],
-            keyPath = [bindingInfo objectForKey:CPObservedKeyPathKey],
-            dotIndex = keyPath.lastIndexOf("."),
-            value;
+        var binding = [bindings objectForKey:keys[i]],
+            info = binding._info,
+            value = [binding transformValue:[self _valueForBindingInfo:info row:aRow] withOptions:[info objectForKey:CPOptionsKey]];
 
-        if (dotIndex === CPNotFound)
-        {
-            value = [[destination valueForKeyPath:keyPath] objectAtIndex:aRow];
-        }
-        else
-        {
-            /*
-                Optimize the prototypical use case where the key path describes a value
-                in an array. Without this optimization, we call CPArray's valueForKey
-                which generates as many values as objects in the array, of which we then
-                pick one and throw away the rest.
-
-                The optimization is to get the array and access the value directly. This
-                turns the operation into a single access regardless of how long the model
-                array is.
-            */
-
-            var firstPart = keyPath.substring(0, dotIndex),
-                secondPart = keyPath.substring(dotIndex + 1),
-                firstValue = [destination valueForKeyPath:firstPart];
-
-            if ([firstValue isKindOfClass:CPArray])
-            {
-                if (aRow < [firstValue count])
-                    value = [[firstValue objectAtIndex:aRow] valueForKeyPath:secondPart];
-            }
-            else
-            {
-                value = [[firstValue valueForKeyPath:secondPart] objectAtIndex:aRow];
-            }  
-        }
-
-        value = [binding transformValue:value withOptions:[bindingInfo objectForKey:CPOptionsKey]];
-        if([aDataView isKindOfClass:CPPopUpButton])
-        {   [aDataView setSelectedTag:value];
-        }
+        if ([aDataView isKindOfClass:[CPPopUpButton class]])
+            [aDataView setSelectedTag:value];
         else
             [aDataView setObjectValue:value];
     }
 }
 
-/*!
-    @ignore
-*/
-
 - (void)_reverseSetDataView:(CPView)aDataView forRow:(unsigned)aRow
 {
-    var bindingsDictionary = [CPBinder allBindingsForObject:self],
-        keys = [bindingsDictionary allKeys],
-        newValue = [aDataView valueForKey: [aDataView isKindOfClass: [CPPopUpButton class] ] ? @"selectedTag":@"objectValue"];
+    var bindings = [CPBinder allBindingsForObject:self],
+        keys = [bindings allKeys],
+        viewValue = [aDataView valueForKey:[aDataView isKindOfClass:[CPPopUpButton class]] ? @"selectedTag" : @"objectValue"];
 
-    for (var i = 0, count = [keys count]; i < count; i++)
+    for (var i = 0; i < keys.length; i++)
     {
-        var bindingName = keys[i],
-            bindingPath = [aDataView _replacementKeyPathForBinding:bindingName],
-            binding = [bindingsDictionary objectForKey:bindingName],
-            bindingInfo = binding._info,
-            destination = [bindingInfo objectForKey:CPObservedObjectKey],
-            keyPath = [bindingInfo objectForKey:CPObservedKeyPathKey],
-            options = [bindingInfo objectForKey:CPOptionsKey],
+        var binding = [bindings objectForKey:keys[i]],
+            info = binding._info,
+            destination = [info objectForKey:CPObservedObjectKey],
+            keyPath = [info objectForKey:CPObservedKeyPathKey],
+            newValue = [binding reverseTransformValue:viewValue withOptions:[info objectForKey:CPOptionsKey]],
             dotIndex = keyPath.lastIndexOf(".");
 
-        newValue = [binding reverseTransformValue:newValue withOptions:options];
-
-        if (dotIndex === CPNotFound)
-            [[destination valueForKeyPath:keyPath] replaceObjectAtIndex:aRow withObject:newValue];
-        else
+        if (dotIndex === -1)
         {
-            var firstPart = keyPath.substring(0, dotIndex),
-                secondPart = keyPath.substring(dotIndex + 1),
-                firstValue = [destination valueForKeyPath:firstPart];
-
-            if ([firstValue isKindOfClass:CPArray])
-            {   var target = [firstValue objectAtIndex:aRow];
-                var oldValue = [target valueForKeyPath:secondPart];
-
-                if(oldValue !== newValue)
-                {
-                     var ac = [binding._info objectForKey:CPObservedObjectKey]; // important for undo support
-                     [ac setValue:newValue target:target forKeyPath:secondPart oldValue:oldValue];
-                }
-           }
-           else [[firstValue valueForKeyPath:secondPart] replaceObjectAtIndex:aRow withObject:newValue];
+            [[destination valueForKeyPath:keyPath] replaceObjectAtIndex:aRow withObject:newValue];
+            continue;
         }
+
+        var firstValue = [destination valueForKeyPath:keyPath.substring(0, dotIndex)],
+            secondPart = keyPath.substring(dotIndex + 1);
+
+        if (![firstValue isKindOfClass:[CPArray class]])
+        {
+            [[firstValue valueForKeyPath:secondPart] replaceObjectAtIndex:aRow withObject:newValue];
+            continue;
+        }
+
+        var target = [firstValue objectAtIndex:aRow],
+            oldValue = [target valueForKeyPath:secondPart];
+
+        if (oldValue === newValue)
+            continue;
+
+        /* FSArrayController records the change for undo.  */
+        if ([destination respondsToSelector:@selector(setValue:target:forKeyPath:oldValue:)])
+            [destination setValue:newValue target:target forKeyPath:secondPart oldValue:oldValue];
+        else
+            [target setValue:newValue forKeyPath:secondPart];
     }
 }
+
 @end

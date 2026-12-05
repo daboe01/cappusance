@@ -1,211 +1,227 @@
 /* -*-objc-*-
-
+   GSMarkupTagPopUpButton.j - <popUpButton>
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
-   Date: January 2003
    Author of Cappuccino port: Daniel Boehringer (2012)
 
-   This file is part of GNUstep Renaissance
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
+*/
 
-   This library is free software; you can redistribute it and/or
-   modify it under the terms of the GNU Library General Public
-   License as published by the Free Software Foundation; either
-   version 2 of the License, or (at your option) any later version.
-   
-   This library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
+/*
+ * <popUpButton title="..." pullsDown="no" autoenablesItems="no"
+ *              preferredEdge="minY|maxY|minX|maxX">
+ *     <popUpButtonItem title="One" tag="1"/>
+ *     <menuSeparator/>
+ *     <popUpButtonItem title="Two" tag="2"/>
+ * </popUpButton>
+ *
+ * Bound items:  itemsBinding="ctrl.arrangedObjects.name" (tags = primary key)
+ *               valueBinding="other.selection.ctrl_id"   (selectedTag)
+ *
+ * Filtered items: itemsPredicate="kind == $kind" filterKeyPath="selection.kind"
+ * filters the bound items with the value of filterKeyPath on the items'
+ * controller (binding options PredicateFormat/Owner take precedence; they
+ * are used for row-wise filtered popups in table views).
+ */
 
-   You should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
-*/ 
-
+@import <AppKit/CPPopUpButton.j>
 @import "GSMarkupTagControl.j"
 @import "GSMarkupTagPopUpButtonItem.j"
-@import <AppKit/CPPopUpButton.j>
 
-@implementation GSMarkupTagPopUpButton: GSMarkupTagControl
-+ (CPString) tagName
+@implementation FSPopUpButton : CPPopUpButton
 {
-  return @"popUpButton";
+    CPString    _itemsPredicateTemplate @accessors(property=itemsPredicateTemplate);
+    CPString    _itemsFilterKeyPath     @accessors(property=itemsFilterKeyPath);
+    id          _selectedTagValue;
 }
 
-+ (Class) platformObjectClass
+/* Grows or shrinks the item list to aCount items.  */
+- (void)_consolidateItemArrayLengthTo:(int)aCount
 {
-  return [FSPopUpButton class];
+    var current = [self numberOfItems];
+
+    for (; current < aCount; current++)
+        [self addItemWithTitle:@""];
+
+    for (; current > aCount; current--)
+        [self removeItemAtIndex:current - 1];
 }
 
-- (id) initPlatformObject: (id)platformObject
+/* Kept for subclasses calling the old name.  */
+- (void)_consolidateItemArrayLengthToArray:(CPArray)anArray
 {
-  platformObject = [super initPlatformObject: platformObject];
-  [platformObject setBezelStyle:CPRoundedBezelStyle];
-  /* title */
-  {
-    var title = [self localizedStringValueForAttribute: @"title"];
-  
-    if (title != nil)
-      {
-	[platformObject setTitle: title];
-      }
-  }
-
-  /* Create content.  */
-  {
-    var i, count = [_content count];
-    
-    for (i = 0; i < count; i++)
-      {
-	var item = [_content objectAtIndex: i];
-	var title = [item localizedStringValueForAttribute: @"title"];
-	
-	if (title == nil)
-	  {
-	    title = @"";
-	  }
-
-	[platformObject addItemWithTitle: title];
-
-	/* Now get the item we have just added ... it's the last one,
-	 * and set it as the platform object of the item.  */
-	{
-	  var platformItem = [platformObject lastItem];
-
-	  /* The following call will cause the item to load all
-	   * additional attributes into the init platform object.  */
-
-	  platformItem = [item initPlatformObject: platformItem];
-	  [item setPlatformObject: platformItem];
-	}
-      }
-  }
-  	var peek;
-	if(peek=[self stringValueForAttribute:  "itemsPredicate"])
-	{	[platformObject setItemsPredicateTemplate: peek];
-	}
-	if(peek=[self stringValueForAttribute:  "filterKeyPath"])
-	{	[platformObject setItemsFilterKeyPath: peek];
-	}
-
-  /* pullsDown */
-  {
-    var pullsDown = [self boolValueForAttribute: @"pullsDown"];
-    
-    if (pullsDown == 1)
-      {
-	[platformObject setPullsDown: YES];
-      }
-    else if (pullsDown == 0)
-      {
-	[platformObject setPullsDown: NO];
-      }
-  }
-
-  /* autoenablesItems */
-  {
-    var autoenablesItems = [self boolValueForAttribute: @"autoenablesItems"];
-    if (autoenablesItems == 0)
-      {
-	[platformObject setAutoenablesItems: NO];
-      }
-  }
-
-  return platformObject;
+    [self _consolidateItemArrayLengthTo:anArray ? anArray.length : 0];
 }
 
-+ (CPArray) localizableAttributes
+- (CPArray)_filteredSourceArray:(CPArray)aSourceArray options:(CPDictionary)someOptions controller:(id)aController
 {
-  return [CPArray arrayWithObject: @"title"];
+    var format = [someOptions objectForKey:@"PredicateFormat"] || _itemsPredicateTemplate;
+
+    if (!format)
+        return aSourceArray;
+
+    var predicate = [CPPredicate predicateWithFormat:format],
+        variable = /\$([a-zA-Z0-9_]+)/.exec(format);
+
+    if (variable)
+    {
+        var owner = [someOptions objectForKey:@"Owner"],
+            value = nil;
+
+        if (owner)
+            value = [owner isKindOfClass:[CPString class]] ? owner : [owner valueForKeyPath:variable[1]];
+        else if (_itemsFilterKeyPath)
+            value = [aController valueForKeyPath:_itemsFilterKeyPath];
+
+        if (value === nil || value === undefined)
+            return aSourceArray;
+
+        var substitutions = {};
+        substitutions[variable[1]] = value;
+        predicate = [predicate predicateWithSubstitutionVariables:[CPDictionary dictionaryWithJSObject:substitutions]];
+    }
+
+    return [aSourceArray filteredArrayUsingPredicate:predicate];
 }
 
-@end
+/*!
+    Sets the item titles.  When bound through itemArray, the titles and tags
+    are read from the bound controller (see the "valueFace" option).
+*/
+- (void)setItemArray:(CPArray)anArray
+{
+    var info = [CPBinder infoForBinding:@"itemArray" forObject:self],
+        titles = anArray || [],
+        tags = nil;
 
-@implementation FSPopUpButton:CPPopUpButton
+    if (info)
+    {
+        var options = [info objectForKey:CPOptionsKey],
+            controller = [info objectForKey:CPObservedObjectKey],
+            keyPath = [info objectForKey:CPObservedKeyPathKey],
+            titleKey = keyPath.substring(keyPath.lastIndexOf(".") + 1),
+            valueKey = [options objectForKey:@"valueFace"];
 
--(void) _consolidateItemArrayLengthToArray:(CPArray) someArray
-{	var myCurrentArr=[self itemArray];
-	var l=myCurrentArr.length;
-	var l1 = someArray.length;
-	var j;
-	if(l==l1) return;	// length  is identical: nothing to do
-	else if(l<l1)	// new array is larger->append appropriate amount of items at the end
-	{	for(j=0;j < (l1 - l); j++)
-		{	[self addItemWithTitle:""];
-		}
-	} else			// new array is smaller->remove appropriate amount of items from the end
-	{	var removingIndex=l1;	// last item should be preserved
-		for(j = 0; j < (l - l1); j++)
-		{	[self removeItemAtIndex: removingIndex];
-		}
-	}
+        if (valueKey)
+            valueKey = valueKey.substring(valueKey.lastIndexOf(".") + 1);
 
-}
-// itemArray part of standard API
--(void)setItemArray:(CPArray) someArray
-{	var info=[CPBinder infoForBinding: "itemArray" forObject: self];
-	var tagArray;
-	if(info)	// this stuff is to allow row-wise filtered popup-lists in table-views
-	{	var options= [info objectForKey:CPOptionsKey];
-		var predf=[options objectForKey:"PredicateFormat"];
-		var owner=[options objectForKey:"Owner"];
-		var ac=   [info objectForKey: CPObservedObjectKey];
-		var mykey=[info objectForKey: CPObservedKeyPathKey];
-		var dotIndex = mykey.lastIndexOf("."),
-		mykey=[mykey substringFromIndex: dotIndex+1];
-		var myvalkey=[options objectForKey: "valueFace"];
-		if(myvalkey)
-		{	dotIndex = myvalkey.lastIndexOf("."),
-			myvalkey=[myvalkey substringFromIndex: dotIndex+1];
-		}
-		var sourceArray=[ac arrangedObjects];
-		if(predf)
-		{	var rhkey;
-			var re = new RegExp("\\$([a-zA-Z0-9_]+)");
-			var m = re.exec(predf);
-			if(m) rhkey =m[1];
-			var filterValue;
+        var source = [self _filteredSourceArray:[controller arrangedObjects] options:options controller:controller];
 
-			if (rhkey) filterValue= [owner isKindOfClass:[CPString class]]? owner: [owner valueForKeyPath: rhkey];
-			var mypred = [CPPredicate predicateWithFormat: predf ];
-			if(filterValue) mypred = [mypred predicateWithSubstitutionVariables:@{rhkey: filterValue} ];
-			sourceArray =[sourceArray filteredArrayUsingPredicate: mypred];
-		}
-		someArray=[];
-		tagArray =[];
+        titles = [];
+        tags = [];
 
-		var  i, l = [sourceArray count];
-		for (i = 0; i < l; i++)
-		{	var curr_obj= [sourceArray objectAtIndex:i];
-			someArray.push([curr_obj valueForKey: mykey]);
-			if(myvalkey) tagArray.push([curr_obj valueForKey:myvalkey]);
-		}
-	}
-	[self _consolidateItemArrayLengthToArray: someArray];
-	var myCurrentArr=[self itemArray];
-	var  j, l1 = someArray.length;
+        for (var i = 0, count = [source count]; i < count; i++)
+        {
+            var object = [source objectAtIndex:i];
 
-	for (j = 0; j < l1; j++)
-	{	[myCurrentArr[j] setTitle: someArray[j]];
-		if(tagArray) [myCurrentArr[j] setTag: tagArray[j]];
-	}
+            titles.push([object valueForKey:titleKey]);
 
-	[self selectItemWithTag:_value];
+            if (valueKey)
+                tags.push([object valueForKey:valueKey]);
+        }
+    }
+
+    [self _consolidateItemArrayLengthTo:titles.length];
+
+    var items = [self itemArray];
+
+    for (var i = 0; i < titles.length; i++)
+    {
+        var title = titles[i];
+
+        [items[i] setTitle:(title === nil || title === undefined) ? @"" : String(title)];
+
+        if (tags && valueKey)
+            [items[i] setTag:tags[i]];
+    }
+
+    [self selectItemWithTag:_selectedTagValue];
 }
 
--(void) selectItemWithTag:(int) someValue
-{	_value = someValue;
-	[super selectItemWithTag:_value];
+- (void)selectItemWithTag:(id)aTag
+{
+    _selectedTagValue = aTag;
+    [super selectItemWithTag:aTag];
 }
 
--(int) selectedTag
-{	return [[self selectedItem] tag];
+- (id)selectedTag
+{
+    return [[self selectedItem] tag];
 }
--(void) setSelectedTag:(id)aTag
+
+- (void)setSelectedTag:(id)aTag
 {
     [self selectItemWithTag:aTag];
 }
 
 @end
 
+
+@implementation GSMarkupTagPopUpButton : GSMarkupTagControl
+
++ (CPString)tagName
+{
+    return @"popUpButton";
+}
+
++ (Class)platformObjectClass
+{
+    return [FSPopUpButton class];
+}
+
++ (CPArray)localizableAttributes
+{
+    return [@"title", @"toolTip"];
+}
+
++ (CPArray)attributeSpecs
+{
+    return [super attributeSpecs].concat([
+        GSAttr(@"pullsDown",        GSMarkupBoolAttribute,      @selector(setPullsDown:)),
+        GSAttr(@"itemsPredicate",   GSMarkupStringAttribute,    @selector(setItemsPredicateTemplate:)),
+        GSAttr(@"filterKeyPath",    GSMarkupStringAttribute,    @selector(setItemsFilterKeyPath:)),
+        GSAttr(@"preferredEdge",    GSMarkupEnumAttribute,      @selector(setPreferredEdge:), {
+            "minX": GSConstant("CPMinXEdge"), "maxX": GSConstant("CPMaxXEdge"),
+            "minY": GSConstant("CPMinYEdge"), "maxY": GSConstant("CPMaxYEdge") }),
+        GSAttr(@"autoenablesItems", GSMarkupBoolAttribute,      function(aPopUp, aFlag)
+        {
+            if ([aPopUp respondsToSelector:@selector(setAutoenablesItems:)])
+                [aPopUp setAutoenablesItems:aFlag];
+            else
+                [[aPopUp menu] setAutoenablesItems:aFlag];
+        })
+    ]);
+}
+
+- (id)initPlatformObject:(id)aPlatformObject
+{
+    aPlatformObject = [super initPlatformObject:aPlatformObject];
+
+    [aPlatformObject setBezelStyle:CPRoundedBezelStyle];
+
+    var title = [self localizedStringValueForAttribute:@"title"];
+
+    if (title !== nil)
+        [aPlatformObject setTitle:title];
+
+    var items = [self tagContent];
+
+    for (var i = 0; i < items.length; i++)
+    {
+        var item = items[i];
+
+        if ([item isKindOfClass:[GSMarkupTagMenuSeparator class]])
+        {
+            [[aPlatformObject menu] addItem:[CPMenuItem separatorItem]];
+            [item setPlatformObject:[aPlatformObject lastItem]];
+            continue;
+        }
+
+        [aPlatformObject addItemWithTitle:[item localizedStringValueForAttribute:@"title"] || @""];
+        [item adoptPlatformObject:[aPlatformObject lastItem]];
+    }
+
+    return aPlatformObject;
+}
+
+@end

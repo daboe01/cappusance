@@ -1,81 +1,60 @@
 /* -*-objc-*-
-
+   GSMarkupTagSlider.j - <slider>
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
-   Date: January 2003
    Author of Cappuccino port: Daniel Boehringer (2012)
 
-   This file is part of GNUstep Renaissance
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
+*/
 
-   This library is free software; you can redistribute it and/or
-   modify it under the terms of the GNU Library General Public
-   License as published by the Free Software Foundation; either
-   version 2 of the License, or (at your option) any later version.
-   
-   This library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
+/*
+ * <slider min="0" max="100" current="50" numberOfTickMarks="11"
+ *         allowsTickMarkValuesOnly="yes" tickMarkPosition="below|above|left|right"
+ *         sliderType="linear|circular" altIncrementValue="5" trackFillColor="blue"/>
+ *
+ * Default size 83x16 (like Gorm); make it taller than wide for a vertical slider.
+ */
 
-   You should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
-*/ 
+@import "GSMarkupTagControl.j"
 
-@import "GSMarkupTagView.j"
+@implementation GSMarkupTagSlider : GSMarkupTagControl
 
-@implementation GSMarkupTagSlider:GSMarkupTagControl
-+ (CPString) tagName
++ (CPString)tagName
 {
-  return @"slider";
+    return @"slider";
 }
 
-+ (Class) platformObjectClass
++ (Class)platformObjectClass
 {
-  return [CPSlider class];
+    return [CPSlider class];
 }
 
-- (id) initPlatformObject: (id)platformObject
++ (CPArray)attributeSpecs
 {
-  platformObject = [super initPlatformObject: platformObject];
-
-  var min;
-  var max;
-  var current;
-
-  min = [_attributes objectForKey: @"min"];
-  if (min != nil)
-    {
-      [platformObject setMinValue: [min doubleValue]];
-    }
-
-  max = [_attributes objectForKey: @"max"];
-  if (max != nil)
-    {
-      [platformObject setMaxValue: [max doubleValue]];
-    }
-
-  current = [_attributes objectForKey: @"current"];
-  if (current != nil)
-    {
-      [platformObject setDoubleValue: [current doubleValue]];
-    }
-
-  /* minimum size is 83x17, like Gorm */
-  var height;
-  height = [_attributes objectForKey: @"height"];
-  if (height == nil)
-    {
-  [_attributes setObject: @"16" forKey: @"height"];
-    }
-  var width;
-  width = [_attributes objectForKey: @"width"];
-  if (width == nil)
-    {
-  [_attributes setObject: @"83" forKey: @"width"];
-    }
-
-  return platformObject;
+    return [super attributeSpecs].concat([
+        GSAttr(@"min",                      GSMarkupFloatAttribute, @selector(setMinValue:)),
+        GSAttr(@"max",                      GSMarkupFloatAttribute, @selector(setMaxValue:)),
+        GSAttr(@"current",                  GSMarkupFloatAttribute, @selector(setDoubleValue:)),
+        GSAttr(@"altIncrementValue",        GSMarkupFloatAttribute, @selector(setAltIncrementValue:)),
+        GSAttr(@"numberOfTickMarks",        GSMarkupIntAttribute,   @selector(setNumberOfTickMarks:)),
+        GSAttr(@"allowsTickMarkValuesOnly", GSMarkupBoolAttribute,  @selector(setAllowsTickMarkValuesOnly:)),
+        GSAttr(@"tickMarkPosition",         GSMarkupEnumAttribute,  @selector(setTickMarkPosition:), {
+            "below": GSConstant("CPTickMarkPositionBelow", "CPTickMarkBelow"),
+            "above": GSConstant("CPTickMarkPositionAbove", "CPTickMarkAbove"),
+            "left": GSConstant("CPTickMarkPositionLeading", "CPTickMarkLeft"),
+            "right": GSConstant("CPTickMarkPositionTrailing", "CPTickMarkRight") }),
+        GSAttr(@"sliderType",               GSMarkupEnumAttribute,  @selector(setSliderType:), {
+            "linear": GSConstant("CPLinearSlider"), "circular": GSConstant("CPCircularSlider") }),
+        GSAttr(@"trackFillColor",           GSMarkupColorAttribute, @selector(setTrackFillColor:))
+    ]);
 }
+
+- (id)initPlatformObject:(id)aPlatformObject
+{
+    [self setDefaultValue:@"16" forAttribute:@"height"];
+    [self setDefaultValue:@"83" forAttribute:@"width"];
+
+    return [super initPlatformObject:aPlatformObject];
+}
+
 @end

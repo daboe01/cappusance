@@ -1,271 +1,162 @@
 /* -*-objc-*-
-
+   GSMarkupTagBox.j - <box>
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
-   Date: January 2003
    Author of Cappuccino port: Daniel Boehringer (2012)
 
-   This file is part of GNUstep Renaissance
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
+*/
 
-   This library is free software; you can redistribute it and/or
-   modify it under the terms of the GNU Library General Public
-   License as published by the Free Software Foundation; either
-   version 2 of the License, or (at your option) any later version.
-   
-   This library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
-
-   You should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
-*/ 
+/*
+ * <box title="Address" titlePosition="top" borderType="line"
+ *      boxType="custom" fillColor="#F5F5F5" borderColor="gray"
+ *      borderWidth="1" cornerRadius="4" contentViewMargins="8 8">
+ *    <vbox> ... </vbox>
+ * </box>
+ *
+ * The box has a single content view.  hasBorder="no" is the legacy way of
+ * saying borderType="none".
+ */
 
 @import "GSMarkupTagView.j"
 
-
-@implementation GSMarkupBoxContentView: CPView
+/* Holds the real content view and takes over its autolayout defaults.  */
+@implementation GSMarkupBoxContentView : CPView
 
 - (CPView)firstSubview
 {
-  var subviews = [self subviews];
-
-  if (subviews != nil  &&  [subviews count] > 0)
-    {
-      return [subviews objectAtIndex: 0];  
-    }
-  else
-    {
-      return nil;
-    }
+    var subviews = [self subviews];
+    return [subviews count] ? subviews[0] : nil;
 }
 
-/* This is only used when setting up the thing at startup, and never
- * afterwards.  */
-- (void) sizeToFit
+/* Only used when setting the box up.  */
+- (void)sizeToFit
 {
-  var firstSubview = [self firstSubview];
+    var firstSubview = [self firstSubview];
 
-  [self setAutoresizesSubviews: NO];
-  if (firstSubview)
-    {	[self setFrameSize: [firstSubview frame].size];
-    }
-  else
-    {
-
-      [self setFrameSize: CPMakeSize (50, 50)];
-    }
-
-  [self setAutoresizesSubviews: YES];
+    [self setAutoresizesSubviews:NO];
+    [self setFrameSize:firstSubview ? [firstSubview frameSize] : CGSizeMake(50, 50)];
+    [self setAutoresizesSubviews:YES];
 }
 
-/* Use the autolayout defaults of the first subview.  */
-- (GSAutoLayoutAlignment) autolayoutDefaultVerticalAlignment
+- (GSAutoLayoutAlignment)autolayoutDefaultVerticalAlignment
 {
-  var firstSubview = [self firstSubview];
-
-  if (firstSubview)
-    {
-      return [firstSubview autolayoutDefaultVerticalAlignment];
-    }
-  else
-    {
-      return [super autolayoutDefaultVerticalAlignment];
-    }
+    var firstSubview = [self firstSubview];
+    return firstSubview ? [firstSubview autolayoutDefaultVerticalAlignment] : [super autolayoutDefaultVerticalAlignment];
 }
 
-- (GSAutoLayoutAlignment) autolayoutDefaultHorizontalAlignment
+- (GSAutoLayoutAlignment)autolayoutDefaultHorizontalAlignment
 {
-  var firstSubview = [self firstSubview];
-
-  if (firstSubview)
-    {
-      return [firstSubview autolayoutDefaultHorizontalAlignment];
-    }
-  else
-    {
-      return [super autolayoutDefaultHorizontalAlignment];
-    }
+    var firstSubview = [self firstSubview];
+    return firstSubview ? [firstSubview autolayoutDefaultHorizontalAlignment] : [super autolayoutDefaultHorizontalAlignment];
 }
 
 @end
 
-@implementation GSMarkupTagBox:GSMarkupTagView
 
-+ (CPString) tagName
+@implementation GSMarkupTagBox : GSMarkupTagView
+
++ (CPString)tagName
 {
-  return @"box";
+    return @"box";
 }
 
-+ (Class) platformObjectClass
++ (Class)platformObjectClass
 {
-  return [CPBox class];
+    return [CPBox class];
 }
 
-/* Basically, we only recognize the following options -
- *
- * title (yes / no); if yes, it is always on top
- * border (yes / no); if yes, the platform default border is always used.
- */
-- (id) initPlatformObject: (id)platformObject
++ (CPArray)localizableAttributes
 {
-  platformObject = [platformObject init];
+    return [@"title", @"toolTip"];
+}
 
-  /* title */
-  {
-    var title = [self localizedStringValueForAttribute: @"title"];
++ (CPArray)attributeSpecs
+{
+    return [super attributeSpecs].concat([
+        GSAttr(@"titlePosition",        GSMarkupEnumAttribute,  @selector(setTitlePosition:), {
+            "none": CPNoTitle, "aboveTop": CPAboveTop, "top": CPAtTop, "belowTop": CPBelowTop,
+            "aboveBottom": CPAboveBottom, "bottom": CPAtBottom, "belowBottom": CPBelowBottom }),
+        GSAttr(@"borderType",           GSMarkupEnumAttribute,  @selector(setBorderType:), {
+            "none": CPNoBorder, "line": CPLineBorder, "bezel": CPBezelBorder, "groove": CPGrooveBorder }),
+        GSAttr(@"boxType",              GSMarkupEnumAttribute,  @selector(setBoxType:), {
+            "primary": CPBoxPrimary, "secondary": CPBoxSecondary, "separator": CPBoxSeparator,
+            "oldStyle": CPBoxOldStyle, "custom": CPBoxCustom }),
+        GSAttr(@"fillColor",            GSMarkupColorAttribute, @selector(setFillColor:)),
+        GSAttr(@"borderColor",          GSMarkupColorAttribute, @selector(setBorderColor:)),
+        GSAttr(@"borderWidth",          GSMarkupFloatAttribute, @selector(setBorderWidth:)),
+        GSAttr(@"cornerRadius",         GSMarkupFloatAttribute, @selector(setCornerRadius:)),
+        GSAttr(@"titleFont",            GSMarkupFontAttribute,  @selector(setTitleFont:)),
+        GSAttr(@"titleColor",           GSMarkupColorAttribute, @selector(setTitleColor:)),
+        GSAttr(@"transparent",          GSMarkupBoolAttribute,  @selector(setTransparent:)),
+        GSAttr(@"contentViewMargins",   GSMarkupSizeAttribute,  @selector(setContentViewMargins:))
+    ]);
+}
 
-    if (title == nil)
-      {
-      }
-    else
-      {
-	  [platformObject setTitlePosition: CPAtTop];
-	 [platformObject setTitle: title];
-      }
-  }
+- (id)initPlatformObject:(id)aPlatformObject
+{
+    aPlatformObject = [aPlatformObject initWithFrame:[self _initialFrame]];
 
-  /* no border - FIXME tag attribute name */
-  {
-    if ([self boolValueForAttribute: @"hasBorder"] == 0)
-      {
-	[platformObject setBorderType: CPNoBorder];
-      }
-  }
+    var title = [self localizedStringValueForAttribute:@"title"];
 
-  /* Content view.  */
-  if (_content != nil  &&  [_content count] > 0)
+    if (title !== nil)
     {
-      var subview = [[_content objectAtIndex: 0] 
-					  platformObject];
-      if ([subview isKindOfClass: [CPView class]])
-	{
-		var v= [GSMarkupBoxContentView new];
-		[v addSubview: subview];
-		[v sizeToFit];
-		[platformObject setContentView: v];
-	}
+        [aPlatformObject setTitlePosition:CPAtTop];
+        [aPlatformObject setTitle:title];
+    }
+    else
+        [aPlatformObject setTitlePosition:CPNoTitle];
+
+    if ([self boolValueForAttribute:@"hasBorder"] === 0)
+        [aPlatformObject setBorderType:CPNoBorder];
+
+    var content = [self tagContent],
+        subview = content.length ? [content[0] platformObject] : nil;
+
+    if ([subview isKindOfClass:[CPView class]])
+    {
+        var contentView = [[GSMarkupBoxContentView alloc] initWithFrame:CGRectMakeZero()];
+
+        [contentView addSubview:subview];
+        [contentView sizeToFit];
+        [aPlatformObject setContentView:contentView];
     }
 
-  return platformObject;
-}
-
-+ (CPArray) localizableAttributes
-{
-  return [CPArray arrayWithObject: @"title"];
+    return aPlatformObject;
 }
 
 /*
- * CPBox is special because it's a container outside our control :-(
- *
- * Standard boxes/containers under our control keep track of the
- * autolayout flags of the views they enclose, and can compute their
- * own autolayout flags (used by other boxes/containers enclosing
- * them) from those.  When they are added to an enclosing window /
- * box, the autolayout flags they compute are used.
- *
- * CPBox can not keep track of the autolayout flags of the view it
- * encloses, but we still want to fake the correct behaviour, so that
- * for example if you put something which expands in an CPBox, the
- * CPBox will expand; if you put something which does not expand, the
- * CPBox will not expand.
- *
- * In practice, if you put an CPBox in a container, the CPBox will
- * first be asked to compute default autolayout flags.  That requests
- * is managed by CPBox's default autolayout stuff, and by our
- * GSMarkupBoxContentView class above; it will compute correct
- * autolayout flags unless the CPBox, or its content, have manual
- * hardcoded hexpand/vexpand flags set.
- *
- * The library still gives us a chance to manage that case by calling
- * the following method asking if manual flags are set.  In that case,
- * we examine the CPBox's manually hardcoded flags (like super does),
- * and then the content's manually hardcoded flags if any.
+ * CPBox cannot track the autolayout flags of its content, so if the
+ * content has hardcoded flags we report them here: expanding content makes
+ * the box expand, otherwise the box is centred.
  */
-- (int) gsAutoLayoutVAlignment
+- (int)_alignmentFromContent:(int)aFlag usingSelector:(SEL)aSelector
 {
-  /* If an align flag was manually specified by the user, return it.  */
-  var flag = [super gsAutoLayoutVAlignment];
-  
-  if (flag != 255)
-    {
-      return flag;
-    }
+    if (aFlag !== GSAutoLayoutAlignmentUnset)
+        return aFlag;
 
-  /* Else, check if the content has a flag which was manually
-   * specified by the user.  If so, that should override the default
-   * computations. */
-  {
-    var view = [_content objectAtIndex: 0];
-    
-    if ([view isKindOfClass: [GSMarkupTagView class]])
-      {
-	flag = [view gsAutoLayoutVAlignment];
+    var content = [self tagContent],
+        view = content.length ? content[0] : nil;
 
-	if (flag != 255)
-	  {
-	    if (flag == GSAutoLayoutExpand  ||  flag == GSAutoLayoutWeakExpand)
-	      {
-		return flag;
-	      }
-	    else
-	      {
-		/* If the content does not expand, we center ourselves
-		 * by default.  */
-		return GSAutoLayoutAlignCenter;
-	      }
-	  }
-      }
-  }
-  
-  /* Else, return 255.  That will cause the autolayout default to be
-   * used.  
-   */
-  return 255;
+    if (![view respondsToSelector:aSelector])
+        return GSAutoLayoutAlignmentUnset;
+
+    var flag = [view performSelector:aSelector];
+
+    if (flag === GSAutoLayoutAlignmentUnset)
+        return GSAutoLayoutAlignmentUnset;
+
+    return GSAutoLayoutAlignmentExpands(flag) ? flag : GSAutoLayoutAlignCenter;
 }
 
-- (int) gsAutoLayoutHAlignment
+- (int)gsAutoLayoutVAlignment
 {
-  /* If an align flag was manually specified by the user, return it.  */
-  var flag = [super gsAutoLayoutHAlignment];
-  
-  if (flag != 255)
-    {
-      return flag;
-    }
-
-  /* Else, check if the content has a flag which was manually
-   * specified by the user.  If so, that should override the default
-   * computations. */
-  {
-    var view = [_content objectAtIndex: 0];
-    
-    if ([view isKindOfClass: [GSMarkupTagView class]])
-      {
-	flag = [view gsAutoLayoutHAlignment];
-
-	if (flag != 255)
-	  {
-	    if (flag == GSAutoLayoutExpand  ||  flag == GSAutoLayoutWeakExpand)
-	      {
-		return flag;
-	      }
-	    else
-	      {
-		/* If the content does not expand, we center ourselves
-		 * by default.  */
-		return GSAutoLayoutAlignCenter;
-	      }
-	  }
-      }
-  }
-  
-  /* Else, return 255.  That will cause the autolayout default to be
-   * used.  */
-  return 255;
+    return [self _alignmentFromContent:[super gsAutoLayoutVAlignment] usingSelector:@selector(gsAutoLayoutVAlignment)];
 }
 
+- (int)gsAutoLayoutHAlignment
+{
+    return [self _alignmentFromContent:[super gsAutoLayoutHAlignment] usingSelector:@selector(gsAutoLayoutHAlignment)];
+}
 
 @end

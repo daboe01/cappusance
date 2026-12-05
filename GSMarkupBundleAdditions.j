@@ -1,255 +1,245 @@
 /* -*-objc-*-
-
+   GSMarkupBundleAdditions.j - loading .gsmarkup files
 
    Author: Nicola Pero <n.pero@mi.flashnet.it>
-   Date: January 2003
    Author of Cappuccino port: Daniel Boehringer (2012)
 
-   This file is part of GNUstep Renaissance
+   This file is part of GNUstep Renaissance; LGPL v2 or later.
+*/
 
-   This library is free software; you can redistribute it and/or
-   modify it under the terms of the GNU Library General Public
-   License as published by the Free Software Foundation; either
-   version 2 of the License, or (at your option) any later version.
-   
-   This library is distributed in the hope that it will be useful,
-   but WITHOUT ANY WARRANTY; without even the implied warranty of
-   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-   Library General Public License for more details.
-
-   You should have received a copy of the GNU Library General Public
-   License along with this library; see the file COPYING.LIB.
-   If not, write to the Free Software Foundation,
-   59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
-*/ 
-
-@import <Foundation/CPBundle.j>
+@import <Foundation/Foundation.j>
 @import "GSMarkupDecoder.j"
+@import "GSMarkupDecoderBindings.j"
 @import "GSMarkupAwaker.j"
 @import "GSMarkupLocalizer.j"
 @import "GSMarkupConnector.j"
 
-GSMarkupBundleDidLoadGSMarkupNotification= @"GSMarkupBundleDidLoadGSMarkupNotification";
+GSMarkupBundleDidLoadGSMarkupNotification = @"GSMarkupBundleDidLoadGSMarkupNotification";
 
-
-var staticNameTable;
-
-var __sharedDecoder;
+var GSMarkupStaticNameTable = nil,
+    GSMarkupSharedDecoder = nil;
 
 @implementation CPBundle (GSMarkupBundleStaticObjects)
 
-+ sharedGSMarkupDecoder
+/*! The decoder of the most recently loaded file.  */
++ (GSMarkupDecoder)sharedGSMarkupDecoder
 {
-    return __sharedDecoder;
+    return GSMarkupSharedDecoder;
 }
 
-- (CPString)localizedStringForKey:(CPString )key value:(CPString)value table:(CPString)tableName
-{	if(!key || !tableName) return value;
-	return key;
+/*! Objects available to every markup file by name (CPApp is registered automatically).  */
++ (void)registerStaticObject:(id)anObject withName:(CPString)aName
+{
+    if (!GSMarkupStaticNameTable)
+        GSMarkupStaticNameTable = [CPMutableDictionary dictionary];
+
+    [GSMarkupStaticNameTable setObject:anObject forKey:aName];
 }
 
-+ (void) registerStaticObject: (id)object
-		     withName: (CPString)itsId
+/*!
+    Decodes markup data and connects it.
+
+    aContext is the external name table; it usually contains the owner under
+    "CPOwner".  If it contains a mutable array under "CPTopLevelObjects" the
+    top level objects are appended to it, and a mutable dictionary under
+    "GSMarkupNameTable" receives the resulting name table.
+
+    aMapping maps tag names to tag class names.
+
+    Returns the decoder on success, nil otherwise.
+*/
++ (id)loadGSMarkupData:(CPData)someData
+     externalNameTable:(CPDictionary)aContext
+localizableStringsTable:(CPString)aTable
+              inBundle:(CPBundle)aBundle
+            tagMapping:(CPDictionary)aMapping
 {
-  if (staticNameTable == nil)
+    if (!someData)
+        return nil;
+
+    var application = [CPApplication sharedApplication];
+
+    if (application)
+        [self registerStaticObject:application withName:@"CPApp"];
+
+    aBundle = aBundle || [CPBundle mainBundle];
+    aContext = aContext || [CPDictionary dictionary];
+
+    var decoder = [[GSMarkupDecoder alloc] initWithXMLString:[someData rawString]];
+
+    GSMarkupSharedDecoder = decoder;
+
+    [decoder setExternalNameTable:aContext];
+
+    /* The mapping must be known before parsing.  */
+    if (aMapping)
     {
-      staticNameTable = [CPMutableDictionary new];
+        var mappedTags = [aMapping allKeys];
+
+        for (var i = 0; i < mappedTags.length; i++)
+            [decoder setObjectClass:[aMapping objectForKey:mappedTags[i]] forTagName:mappedTags[i]];
     }
 
-  [staticNameTable setObject: object  forKey: itsId];
-}
+    var awaker = [[GSMarkupAwaker alloc] init],
+        localizer = [[GSMarkupLocalizer alloc] initWithTable:aTable bundle:aBundle],
+        objects = [decoder objects];
 
-+ (id)    loadGSMarkupData: (CPData)data
-	   externalNameTable: (CPDictionary)context
-     localizableStringsTable: (CPString)table
-		    inBundle: (CPBundle)bundle
-		tagMapping: (CPDictionary)mapping;
+    /* Localizer and awaker must be set before any platform object is built,
+     * which happens during the post-processing in -parse.  */
+    [decoder setLocalizer:localizer];
+    [decoder setAwaker:awaker];
+    [decoder parse];
 
-{
+    var platformObjects = [];
 
-	[self registerStaticObject: [CPApplication sharedApplication]  withName: @"CPApp"];
-
-	var success = NO;
-
-	if (data == nil)
+    for (var i = 0; i < objects.length; i++)
     {
-		return NO;
-    }
+        var platformObject = [objects[i] platformObject];
 
-	/* If bundle is specified, use it; otherwise, use mainBundle.  */
-	if (bundle == nil)
-    {
-		bundle = [CPBundle mainBundle];
-    }
-	var nameTable;
-	var outputTable;
-	var connectors;
-	var platformObjects;
-	var i, count;
-	var e;
-	var key;
-	var topLevelObjects = nil;
-	var awaker = [GSMarkupAwaker new];
-	var decoder = __sharedDecoder = [[GSMarkupDecoder alloc] initWithXMLString:[data rawString]];
-	[decoder setExternalNameTable:context];
-    console.log("Will parse");
-	[decoder parse];
-    console.log("Did parse");
-
-	var objects=[decoder objects];
-
-    console.log("Will postparse");
-	if (mapping != nil)
-	{	e = [mapping keyEnumerator];
-	    while ((key = [e nextObject]) != nil)
-		{	var value = [mapping objectForKey:key];
-	        [decoder setObjectClass: value  forTagName: key];
-		}
-	}
-	platformObjects = [];
-	var localizer = [[GSMarkupLocalizer alloc] initWithTable:table
-					       bundle:bundle];
-	nameTable = [[decoder nameTable] mutableCopy];
-	connectors = [decoder connectors];
-
-	count = [objects count];
-	for (i = 0; i < count; i++)
-	{	var o;
-	    var platformObject;
-	    
-	    o = objects[i];
-	    [o setLocalizer: localizer];
-	    [o setAwaker:awaker];
-
-	    /* platformObject is autoreleased.  */
-	    platformObject = [o platformObject];
-
-	    if (platformObject)
+        if (platformObject)
             platformObjects.push(platformObject);
-	  }
-      /* Now update the nameTable replacing each decoded object with
-       * its platformObject in the nameTable.
-       */
-      /* Note that we can not use [nameTable keyEnumerator] because we
-       * will be modifying the nameTable dictionary.  So we first get
-       * an array with all the keys, then we enumerate that one.
-       */
-	e = [[nameTable allKeys] objectEnumerator];
-	while ((key = [e nextObject]) != nil)
-	{
-		var object = [nameTable objectForKey: key];
-		var platformObject = [object platformObject];
-		if (platformObject)
-	    	[nameTable setObject:platformObject  forKey:key];
-		else
-			[nameTable removeObjectForKey: key];
-	}
+    }
 
-      /* Now extend the nameTable by adding the externalNameTable
-       * (which contains references to object outside the GSMarkup
-       * file).  */
-	e = [context keyEnumerator];
-	while ((key = [e nextObject]) != nil)
-	{	var object = [context objectForKey:key];
-	  
-	  /* CPTopLevelObjects is special ... if it exists, it is a
-	   * key to a mutable array where we store the top-level
-	   * objects so that the caller can access them.  Inspired by
-	   * an undocumented feature of nib loading on other
-	   * platforms.  */
-		if (key == "CPTopLevelObjects" && [object isKindOfClass:[CPMutableArray class]])
-			topLevelObjects = object;
-		else
-	      [nameTable setObject:object  forKey:key];
-	}
+    /* Replace tag objects with platform objects in the name table.  */
+    var nameTable = [CPMutableDictionary dictionary],
+        decodedTable = [decoder nameTable],
+        keys = [decodedTable allKeys];
 
-      /* Now extend the nameTable adding the static objects (for example,
-       * NSApp if it's a gui application).
-       */
-	if (staticNameTable != nil)
-		[nameTable addEntriesFromDictionary: staticNameTable];
+    for (var i = 0; i < keys.length; i++)
+    {
+        var platformObject = [[decodedTable objectForKey:keys[i]] platformObject];
 
-      /* Now establish the connectors.  Our connectors can manage
-       * the nameTable automatically.  */
-	count = [connectors count];
-	for (i = 0; i < count; i++)
-		[connectors[i] establishConnectionUsingNameTable:nameTable];
+        if (platformObject)
+            [nameTable setObject:platformObject forKey:keys[i]];
+    }
 
-      /* Register the NSOwner, if any, in the list of objects to
-       * awake.  */
-    var fileOwner = [nameTable objectForKey: @"CPOwner"];
-    if (fileOwner)
-        [awaker registerObject:fileOwner];
+    /* External objects; CPTopLevelObjects is special.  */
+    var topLevelObjects = nil,
+        contextKeys = [aContext allKeys];
 
-      /* Now awake the objects.  */
-	[awaker awakeObjects];
+    for (var i = 0; i < contextKeys.length; i++)
+    {
+        var key = contextKeys[i],
+            object = [aContext objectForKey:key];
 
-      /* Done - finally send the notification that we loaded the
-       * file.  */
+        if (key === @"CPTopLevelObjects" && [object isKindOfClass:[CPArray class]])
+            topLevelObjects = object;
+        else
+            [nameTable setObject:object forKey:key];
+    }
 
+    if (GSMarkupStaticNameTable)
+        [nameTable addEntriesFromDictionary:GSMarkupStaticNameTable];
 
-	var fileOwner = [nameTable objectForKey:@"CPOwner"];
-	var objects = [];
-	var n;
+    var connectors = [decoder connectors];
 
-	/* Build the array of top-level objects for the
-	 * notification.  */
-	count = [platformObjects count];
-	for (i = 0; i < count; i++)
-	    objects.push(platformObjects[i]);
+    for (var i = 0; i < connectors.length; i++)
+        [connectors[i] establishConnectionUsingNameTable:nameTable];
 
-	/* Create the notification.  */
-	n = [CPNotification 
-	      notificationWithName: GSMarkupBundleDidLoadGSMarkupNotification
-	      object: fileOwner
-	      userInfo: [CPDictionary dictionaryWithObject: objects
-				      forKey: @"CPTopLevelObjects"]];
+    var owner = [nameTable objectForKey:@"CPOwner"];
 
-	/* Send the notification to the file owner manually.  */
-	if (fileOwner)
-	    if ([fileOwner respondsToSelector:@selector (bundleDidLoadGSMarkup:)])
-			[fileOwner bundleDidLoadGSMarkup: n];
+    if (owner)
+        [awaker registerObject:owner];
 
-	[[CPNotificationCenter defaultCenter] postNotification: n];
+    [awaker awakeObjects];
 
-	if (topLevelObjects != nil)
-	{
-	  count = [platformObjects count];
-	  for (i = 0; i < count; i++)
-	      topLevelObjects.push(platformObjects[i]);
-	}
+    var notification = [CPNotification notificationWithName:GSMarkupBundleDidLoadGSMarkupNotification
+                                                     object:owner
+                                                   userInfo:@{ @"CPTopLevelObjects": platformObjects.slice() }];
 
-      /*
-       * Finally, pass back name table contents in the context if possible.
-       */
-    outputTable = [context objectForKey: @"GSMarkupNameTable"];
-    if (outputTable && [outputTable isKindOfClass: [CPMutableDictionary class]])
-	{
-	  var k;
+    if (owner && [owner respondsToSelector:@selector(bundleDidLoadGSMarkup:)])
+        [owner bundleDidLoadGSMarkup:notification];
 
-	  [outputTable removeAllObjects];
-	  e = [nameTable keyEnumerator];
-	  while ((k = [e nextObject]) != nil)
-	    {
-	      if ([context objectForKey: k] == nil)
-				[outputTable setObject: [nameTable objectForKey: k] forKey: k];
-	    }
-	}
-    console.log("Did postparse");
+    [[CPNotificationCenter defaultCenter] postNotification:notification];
 
-	success = YES;
-	return success? decoder:nil;
+    if (topLevelObjects)
+        [topLevelObjects addObjectsFromArray:platformObjects];
+
+    var outputTable = [aContext objectForKey:@"GSMarkupNameTable"];
+
+    if (outputTable && [outputTable isKindOfClass:[CPDictionary class]])
+    {
+        [outputTable removeAllObjects];
+
+        var outputKeys = [nameTable allKeys];
+
+        for (var i = 0; i < outputKeys.length; i++)
+            if ([aContext objectForKey:outputKeys[i]] === nil)
+                [outputTable setObject:[nameTable objectForKey:outputKeys[i]] forKey:outputKeys[i]];
+    }
+
+    return decoder;
 }
 
-
-// convenience method
-+ (id) loadRessourceNamed: (CPString) fileName owner:(id) anOwner
-{	var	configData=[[CPData alloc]
-		initWithContentsOfURL: [CPURL URLWithString:[CPString stringWithFormat:@"%@/%@", [[CPBundle mainBundle] resourcePath], fileName ]]];
-
-	return [CPBundle loadGSMarkupData: configData externalNameTable: [CPDictionary dictionaryWithObject: anOwner forKey:"CPOwner"]
-			localizableStringsTable: nil inBundle: nil tagMapping: nil];
++ (CPDictionary)_contextForOwner:(id)anOwner
+{
+    return anOwner ? @{ @"CPOwner": anOwner } : @{};
 }
 
++ (CPURL)_URLForResourceNamed:(CPString)aFileName inBundle:(CPBundle)aBundle
+{
+    if (/^([a-z]+:|\/)/i.test(aFileName))
+        return [CPURL URLWithString:aFileName];
+
+    return [CPURL URLWithString:[(aBundle || [CPBundle mainBundle]) resourcePath] + "/" + aFileName];
+}
+
+/*! Synchronously loads a resource file of the main bundle.  */
++ (id)loadResourceNamed:(CPString)aFileName owner:(id)anOwner
+{
+    var data = [[CPData alloc] initWithContentsOfURL:[self _URLForResourceNamed:aFileName inBundle:nil]];
+
+    if (!data)
+    {
+        CPLog.error("CPBundle: cannot load markup file '" + aFileName + "'");
+        return nil;
+    }
+
+    return [CPBundle loadGSMarkupData:data
+                    externalNameTable:[self _contextForOwner:anOwner]
+              localizableStringsTable:nil
+                             inBundle:nil
+                           tagMapping:nil];
+}
+
+/*! Historical spelling, kept for compatibility.  */
++ (id)loadRessourceNamed:(CPString)aFileName owner:(id)anOwner
+{
+    return [self loadResourceNamed:aFileName owner:anOwner];
+}
+
+/*! GNUstep Renaissance API: loads "<name>.gsmarkup".  */
++ (BOOL)loadGSMarkupNamed:(CPString)aName owner:(id)anOwner
+{
+    var fileName = [aName hasSuffix:@".gsmarkup"] ? aName : aName + @".gsmarkup";
+    return !![self loadResourceNamed:fileName owner:anOwner];
+}
+
+/*!
+    Asynchronously loads a resource file and calls aHandler(decoder) when
+    done (decoder is nil on failure).
+*/
++ (void)loadResourceNamed:(CPString)aFileName owner:(id)anOwner completionHandler:(Function)aHandler
+{
+    [CPURLConnection sendAsynchronousRequest:[CPURLRequest requestWithURL:[self _URLForResourceNamed:aFileName inBundle:nil]]
+                                       queue:[CPOperationQueue mainQueue]
+                           completionHandler:function(aResponse, someData, anError)
+    {
+        var decoder = nil;
+
+        if (anError || !someData)
+            CPLog.error("CPBundle: cannot load markup file '" + aFileName + "': " + anError);
+        else
+            decoder = [CPBundle loadGSMarkupData:someData
+                               externalNameTable:[CPBundle _contextForOwner:anOwner]
+                         localizableStringsTable:nil
+                                        inBundle:nil
+                                      tagMapping:nil];
+
+        if (aHandler)
+            aHandler(decoder);
+    }];
+}
 
 @end
+
